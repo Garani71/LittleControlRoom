@@ -191,6 +191,75 @@ printf '%s\n' '{"type":"turn_complete"}'
 	}
 }
 
+func TestLCAgentLlamaCppLaunchPassesProviderSettings(t *testing.T) {
+	root := t.TempDir()
+	argsPath := filepath.Join(t.TempDir(), "args.txt")
+	launchEnvPath := filepath.Join(t.TempDir(), "launch-env.txt")
+	exe := filepath.Join(t.TempDir(), "fake-lcagent")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$LCAGENT_ARGS_FILE"
+printf '%s|%s\n' "$LLAMA_BASE_URL" "$LLAMA_API_KEY" > "$LCAGENT_LAUNCH_ENV_FILE"
+printf '%s\n' '{"type":"session_meta","id":"lca_llama_session","cwd":"/tmp/demo"}'
+printf '%s\n' '{"type":"assistant_message","message":"llama.cpp launch received"}'
+printf '%s\n' '{"type":"turn_complete"}'
+`
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake lcagent: %v", err)
+	}
+	t.Setenv("LCAGENT_ARGS_FILE", argsPath)
+	t.Setenv("LCAGENT_LAUNCH_ENV_FILE", launchEnvPath)
+
+	notify := make(chan struct{}, 20)
+	session, err := newLCAgentSession(LaunchRequest{
+		Provider:               ProviderLCAgent,
+		ProjectPath:            root,
+		AppDataDir:             t.TempDir(),
+		LCAgentPath:            exe,
+		LCAgentProvider:        "llama_cpp",
+		LCAgentLlamaAPIKey:     "llama-key",
+		LCAgentLlamaBaseURL:    "http://127.0.0.1:9931",
+		LCAgentUtilityProvider: "off",
+		LCAgentVisionProvider:  "off",
+		PendingModel:           "Qwen3.5-9B-Q4_K_M.gguf",
+		PendingReasoning:       "high",
+		Prompt:                 "hello",
+	}, func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("newLCAgentSession() error = %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	snapshot := waitForLCAgentIdleSnapshot(t, session, notify)
+	if snapshot.ModelProvider != "llama_cpp" || snapshot.ReasoningEffort != "" {
+		t.Fatalf("model selection = %q/%q reasoning=%q", snapshot.ModelProvider, snapshot.Model, snapshot.ReasoningEffort)
+	}
+	argsBytes, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatalf("read fake args: %v", err)
+	}
+	args := strings.Split(strings.TrimSpace(string(argsBytes)), "\n")
+	for _, want := range []string{"--provider", "llama_cpp", "--model", "Qwen3.5-9B-Q4_K_M.gguf"} {
+		if !lcagentTestStringSliceContains(args, want) {
+			t.Fatalf("args missing %q: %#v", want, args)
+		}
+	}
+	if lcagentTestStringSliceContains(args, "--reasoning-effort") {
+		t.Fatalf("llama.cpp chat should leave reasoning to the model template: %#v", args)
+	}
+	launchEnv, err := os.ReadFile(launchEnvPath)
+	if err != nil {
+		t.Fatalf("read launch environment: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(launchEnv)), "http://127.0.0.1:9931|llama-key"; got != want {
+		t.Fatalf("child llama environment = %q, want %q", got, want)
+	}
+}
+
 func TestLCAgentSubmitReturnsBeforeSlowProviderCheck(t *testing.T) {
 	root := t.TempDir()
 	releaseProviderCheck := make(chan struct{})
@@ -1658,6 +1727,68 @@ func TestLCAgentModelOptionsForOllamaUsesLocalModelList(t *testing.T) {
 	if models[0].ModelProvider != "ollama" || models[0].Model != "qwen3:8b" || len(models[0].SupportedReasoningEfforts) != 0 {
 		t.Fatalf("ollama model option = %#v", models[0])
 	}
+}
+
+func TestLCAgentModelOptionsForLlamaCppUsesV1ModelsContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("path = %q, want /v1/models", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer llama-key" {
+			t.Fatalf("Authorization = %q, want configured llama.cpp API key", got)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"Qwen3.5-9B-Q4_K_M.gguf","name":"Qwen 3.5 9B"}]}`))
+	}))
+	defer server.Close()
+
+	models, err := LCAgentModelOptions(context.Background(), LCAgentModelListConfig{
+		Provider:     "llama_cpp",
+		LlamaBaseURL: server.URL,
+		LlamaAPIKey:  "llama-key",
+	})
+	if err != nil {
+		t.Fatalf("LCAgentModelOptions() error = %v", err)
+	}
+	if len(models) != 1 || models[0].ModelProvider != "llama_cpp" || models[0].Model != "Qwen3.5-9B-Q4_K_M.gguf" || len(models[0].SupportedReasoningEfforts) != 0 {
+		t.Fatalf("llama.cpp model option = %#v", models)
+	}
+}
+
+func TestLCAgentSessionCarriesLlamaCppModelListSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("path = %q, want /v1/models", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer llama-key" {
+			t.Fatalf("Authorization = %q, want configured key", got)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"local-model.gguf"}]}`))
+	}))
+	defer server.Close()
+
+	session, err := newLCAgentSession(LaunchRequest{
+		Provider:            ProviderLCAgent,
+		ProjectPath:         t.TempDir(),
+		AppDataDir:          t.TempDir(),
+		LCAgentProvider:     "llama_cpp",
+		LCAgentLlamaAPIKey:  "llama-key",
+		LCAgentLlamaBaseURL: server.URL,
+	}, nil)
+	if err != nil {
+		t.Fatalf("newLCAgentSession() error = %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	models, err := session.ListModels()
+	if err != nil {
+		t.Fatalf("ListModels() error = %v", err)
+	}
+	for _, option := range models {
+		if option.ModelProvider == "llama_cpp" && option.Model == "local-model.gguf" {
+			return
+		}
+	}
+	t.Fatalf("models = %#v, want llama.cpp local-model.gguf", models)
 }
 
 func TestLCAgentModelOptionsForProviderMoonshotK2HasNoReasoningControls(t *testing.T) {

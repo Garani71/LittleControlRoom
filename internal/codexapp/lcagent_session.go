@@ -66,6 +66,9 @@ type lcagentSession struct {
 	ollamaAPIKey        string
 	ollamaBaseURL       string
 	ollamaModel         string
+	llamaAPIKey         string
+	llamaBaseURL        string
+	llamaModel          string
 	providerAccessCheck bool
 	routePreset         string
 	provider            string
@@ -193,6 +196,9 @@ func newLCAgentSession(req LaunchRequest, notify func()) (Session, error) {
 	if model == "" && strings.EqualFold(provider, "ollama") {
 		model = strings.TrimSpace(req.LCAgentOllamaModel)
 	}
+	if model == "" && strings.EqualFold(provider, "llama_cpp") {
+		model = strings.TrimSpace(req.LCAgentLlamaModel)
+	}
 	if model == "" && !config.LCAgentHasBundledRoute(routePreset) {
 		model = lcagentDefaultModel(provider)
 	}
@@ -214,6 +220,12 @@ func newLCAgentSession(req LaunchRequest, notify func()) (Session, error) {
 	if utilityModel == "" && strings.EqualFold(utilityProvider, "ollama") {
 		utilityModel = strings.TrimSpace(req.LCAgentOllamaModel)
 		if utilityModel == "" && strings.EqualFold(modelProvider, "ollama") {
+			utilityModel = model
+		}
+	}
+	if utilityModel == "" && strings.EqualFold(utilityProvider, "llama_cpp") {
+		utilityModel = strings.TrimSpace(req.LCAgentLlamaModel)
+		if utilityModel == "" && strings.EqualFold(modelProvider, "llama_cpp") {
 			utilityModel = model
 		}
 	}
@@ -242,6 +254,9 @@ func newLCAgentSession(req LaunchRequest, notify func()) (Session, error) {
 		ollamaAPIKey:             strings.TrimSpace(req.LCAgentOllamaAPIKey),
 		ollamaBaseURL:            strings.TrimSpace(req.LCAgentOllamaBaseURL),
 		ollamaModel:              strings.TrimSpace(req.LCAgentOllamaModel),
+		llamaAPIKey:              strings.TrimSpace(req.LCAgentLlamaAPIKey),
+		llamaBaseURL:             strings.TrimSpace(req.LCAgentLlamaBaseURL),
+		llamaModel:               strings.TrimSpace(req.LCAgentLlamaModel),
 		providerAccessCheck:      req.LCAgentProviderAccessCheck,
 		routePreset:              routePreset,
 		provider:                 provider,
@@ -587,6 +602,9 @@ func (s *lcagentSession) ListModels() ([]ModelOption, error) {
 		OllamaAPIKey:     s.ollamaAPIKey,
 		OllamaBaseURL:    s.ollamaBaseURL,
 		OllamaModel:      s.ollamaModel,
+		LlamaAPIKey:      s.llamaAPIKey,
+		LlamaBaseURL:     s.llamaBaseURL,
+		LlamaModel:       s.llamaModel,
 		RequestTimeout:   s.requestTimeout,
 	}
 	s.mu.Unlock()
@@ -613,16 +631,25 @@ type LCAgentModelListConfig struct {
 	OllamaAPIKey     string
 	OllamaBaseURL    string
 	OllamaModel      string
+	LlamaAPIKey      string
+	LlamaBaseURL     string
+	LlamaModel       string
 	RequestTimeout   time.Duration
 }
 
 func LCAgentModelOptions(ctx context.Context, cfg LCAgentModelListConfig) ([]ModelOption, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if provider == "llama" || provider == "llama-cpp" || provider == "llamacpp" {
+		provider = "llama_cpp"
+	}
 	if provider == "" {
 		provider = lcagentDefaultProvider
 	}
 	if strings.TrimSpace(cfg.Model) == "" && strings.EqualFold(provider, "ollama") {
 		cfg.Model = strings.TrimSpace(cfg.OllamaModel)
+	}
+	if strings.TrimSpace(cfg.Model) == "" && strings.EqualFold(provider, "llama_cpp") {
+		cfg.Model = strings.TrimSpace(cfg.LlamaModel)
 	}
 	if cfg.IncludeAvailable {
 		return lcagentAvailableModelOptions(ctx, cfg, provider)
@@ -651,6 +678,9 @@ func CheckLCAgentProviderAccess(ctx context.Context, req LaunchRequest) error {
 	if model == "" && strings.EqualFold(modelProvider, "ollama") {
 		model = strings.TrimSpace(req.LCAgentOllamaModel)
 	}
+	if model == "" && strings.EqualFold(modelProvider, "llama_cpp") {
+		model = strings.TrimSpace(req.LCAgentLlamaModel)
+	}
 	if model == "" {
 		model = lcagentDefaultModel(modelProvider)
 	}
@@ -672,6 +702,9 @@ func CheckLCAgentProviderAccess(ctx context.Context, req LaunchRequest) error {
 		OllamaAPIKey:     req.LCAgentOllamaAPIKey,
 		OllamaBaseURL:    req.LCAgentOllamaBaseURL,
 		OllamaModel:      req.LCAgentOllamaModel,
+		LlamaAPIKey:      req.LCAgentLlamaAPIKey,
+		LlamaBaseURL:     req.LCAgentLlamaBaseURL,
+		LlamaModel:       req.LCAgentLlamaModel,
 		RequestTimeout:   req.LCAgentRequestTimeout,
 	}
 	checkCtx := ctx
@@ -687,7 +720,7 @@ func CheckLCAgentProviderAccess(ctx context.Context, req LaunchRequest) error {
 }
 
 func lcagentLaunchHasCredential(req LaunchRequest, provider string) bool {
-	if strings.EqualFold(strings.TrimSpace(provider), "ollama") {
+	if strings.EqualFold(strings.TrimSpace(provider), "ollama") || strings.EqualFold(strings.TrimSpace(provider), "llama_cpp") {
 		return true
 	}
 	if strings.TrimSpace(req.LCAgentEnvFile) != "" {
@@ -716,6 +749,8 @@ func lcagentLaunchCredential(req LaunchRequest, provider string) (string, string
 		return "ZAI_API_KEY", strings.TrimSpace(req.LCAgentZaiAPIKey)
 	case "ollama":
 		return "OLLAMA_API_KEY", strings.TrimSpace(req.LCAgentOllamaAPIKey)
+	case "llama", "llama_cpp":
+		return "LLAMA_API_KEY", strings.TrimSpace(req.LCAgentLlamaAPIKey)
 	default:
 		return "", ""
 	}
@@ -761,7 +796,7 @@ func lcagentAvailableModelProviders(cfg LCAgentModelListConfig, selectedProvider
 	if selectedProvider == "" {
 		selectedProvider = lcagentDefaultProvider
 	}
-	all := []string{"openrouter", "openai", "deepseek", "moonshot", "xiaomi", "zai", "ollama"}
+	all := []string{"openrouter", "openai", "deepseek", "moonshot", "xiaomi", "zai", "ollama", "llama_cpp"}
 	out := []string{selectedProvider}
 	for _, provider := range all {
 		if provider == selectedProvider {
@@ -797,6 +832,11 @@ func lcagentModelListErrorShouldSurface(cfg LCAgentModelListConfig, selectedProv
 			strings.TrimSpace(cfg.OllamaAPIKey) != "" ||
 			strings.TrimSpace(os.Getenv("OLLAMA_BASE_URL")) != "" ||
 			strings.TrimSpace(os.Getenv("OLLAMA_API_KEY")) != ""
+	case "llama", "llama_cpp":
+		return strings.TrimSpace(cfg.LlamaBaseURL) != "" ||
+			strings.TrimSpace(cfg.LlamaAPIKey) != "" ||
+			strings.TrimSpace(os.Getenv("LLAMA_BASE_URL")) != "" ||
+			strings.TrimSpace(os.Getenv("LLAMA_API_KEY")) != ""
 	default:
 		return strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")) != ""
 	}
@@ -864,6 +904,8 @@ func lcagentModelListClient(provider string, cfg LCAgentModelListConfig) (*model
 		return modeladapter.NewZaiClient(adapterCfg)
 	case "ollama":
 		return modeladapter.NewOllamaClient(adapterCfg)
+	case "llama", "llama_cpp":
+		return modeladapter.NewLlamaClient(adapterCfg)
 	default:
 		return modeladapter.NewOpenRouterClient(adapterCfg)
 	}
@@ -877,6 +919,8 @@ func lcagentModelListBaseURL(provider string, cfg LCAgentModelListConfig) string
 		return strings.TrimSpace(cfg.ZaiBaseURL)
 	case "ollama":
 		return strings.TrimSpace(cfg.OllamaBaseURL)
+	case "llama", "llama_cpp":
+		return strings.TrimSpace(cfg.LlamaBaseURL)
 	}
 	return ""
 }
@@ -895,6 +939,8 @@ func lcagentModelListAPIKey(provider string, cfg LCAgentModelListConfig) string 
 		return strings.TrimSpace(cfg.ZaiAPIKey)
 	case "ollama":
 		return strings.TrimSpace(cfg.OllamaAPIKey)
+	case "llama", "llama_cpp":
+		return strings.TrimSpace(cfg.LlamaAPIKey)
 	default:
 		return strings.TrimSpace(cfg.OpenRouterAPIKey)
 	}
@@ -903,6 +949,9 @@ func lcagentModelListAPIKey(provider string, cfg LCAgentModelListConfig) string 
 func lcagentModelListDefaultModel(provider string, cfg LCAgentModelListConfig) string {
 	if strings.EqualFold(strings.TrimSpace(provider), "ollama") {
 		return strings.TrimSpace(cfg.OllamaModel)
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "llama_cpp") || strings.EqualFold(strings.TrimSpace(provider), "llama") {
+		return strings.TrimSpace(cfg.LlamaModel)
 	}
 	return lcagentDefaultModel(provider)
 }
@@ -969,6 +1018,8 @@ func lcagentModelOptionsForProvider(provider string) []ModelOption {
 			option(config.DefaultOpenAIProjectModel, "Fast: GPT-5.6 Luna", "Efficient OpenAI route for bounded background work.", "low", false),
 		}
 	case "ollama":
+		return nil
+	case "llama", "llama_cpp":
 		return nil
 	default:
 		return []ModelOption{
@@ -1058,7 +1109,7 @@ func lcagentReasoningEffortOptionsForProvider(provider, model string) []Reasonin
 			return lcagentZaiReasoningEffortOptions()
 		}
 		return nil
-	case "ollama":
+	case "ollama", "llama", "llama_cpp":
 		return nil
 	case "deepseek":
 		return lcagentDeepSeekReasoningEffortOptions()
@@ -1210,6 +1261,8 @@ func lcagentProviderDisplayName(provider string) string {
 		return "Z.ai"
 	case "ollama":
 		return "Ollama"
+	case "llama", "llama_cpp":
+		return "llama.cpp"
 	default:
 		return "OpenRouter"
 	}
@@ -1295,6 +1348,9 @@ func (s *lcagentSession) StageLaunchSettings(req LaunchRequest) error {
 	if model == "" && strings.EqualFold(modelProvider, "ollama") {
 		model = strings.TrimSpace(req.LCAgentOllamaModel)
 	}
+	if model == "" && strings.EqualFold(modelProvider, "llama_cpp") {
+		model = strings.TrimSpace(req.LCAgentLlamaModel)
+	}
 	model = lcagentResolvedModelForSelection(modelProvider, route, model)
 	reasoning := firstNonEmpty(req.PendingReasoning, lcagentRoutePresetReasoningEffort(route))
 	req.LCAgentWritableRoots = append([]string(nil), req.LCAgentWritableRoots...)
@@ -1342,6 +1398,9 @@ func (s *lcagentSession) applyPendingLaunchSettingsLocked() {
 	s.ollamaAPIKey = strings.TrimSpace(req.LCAgentOllamaAPIKey)
 	s.ollamaBaseURL = strings.TrimSpace(req.LCAgentOllamaBaseURL)
 	s.ollamaModel = strings.TrimSpace(req.LCAgentOllamaModel)
+	s.llamaAPIKey = strings.TrimSpace(req.LCAgentLlamaAPIKey)
+	s.llamaBaseURL = strings.TrimSpace(req.LCAgentLlamaBaseURL)
+	s.llamaModel = strings.TrimSpace(req.LCAgentLlamaModel)
 	s.providerAccessCheck = req.LCAgentProviderAccessCheck
 	s.auto = strings.TrimSpace(req.LCAgentAuto)
 	s.adminWrite = req.LCAgentAdminWrite
@@ -1761,6 +1820,7 @@ type lcagentPreparedRun struct {
 	xiaomiBaseURL       string
 	zaiBaseURL          string
 	ollamaBaseURL       string
+	llamaBaseURL        string
 	utilityProvider     string
 	utilityModel        string
 	utilityReasoning    string
@@ -1847,6 +1907,9 @@ func (s *lcagentSession) prepareRun(prompt, displayPrompt string, opts lcagentRu
 	if model == "" && strings.EqualFold(provider, "ollama") {
 		model = strings.TrimSpace(s.ollamaModel)
 	}
+	if model == "" && strings.EqualFold(provider, "llama_cpp") {
+		model = strings.TrimSpace(s.llamaModel)
+	}
 	if model == "" && !config.LCAgentHasBundledRoute(routePreset) {
 		model = lcagentDefaultModel(provider)
 	}
@@ -1898,6 +1961,9 @@ func (s *lcagentSession) prepareRun(prompt, displayPrompt string, opts lcagentRu
 		LCAgentOllamaAPIKey:     s.ollamaAPIKey,
 		LCAgentOllamaBaseURL:    s.ollamaBaseURL,
 		LCAgentOllamaModel:      s.ollamaModel,
+		LCAgentLlamaAPIKey:      s.llamaAPIKey,
+		LCAgentLlamaBaseURL:     s.llamaBaseURL,
+		LCAgentLlamaModel:       s.llamaModel,
 		LCAgentRoutePreset:      routePreset,
 		LCAgentProvider:         provider,
 		LCAgentRequestTimeout:   requestTimeout,
@@ -1909,11 +1975,18 @@ func (s *lcagentSession) prepareRun(prompt, displayPrompt string, opts lcagentRu
 	xiaomiBaseURL := strings.TrimSpace(s.xiaomiBaseURL)
 	zaiBaseURL := strings.TrimSpace(s.zaiBaseURL)
 	ollamaBaseURL := strings.TrimSpace(s.ollamaBaseURL)
+	llamaBaseURL := strings.TrimSpace(s.llamaBaseURL)
 	utilityProvider := firstNonEmpty(s.utilityProvider, lcagentDefaultUtilityProvider)
 	utilityModel := modeladapter.NormalizeModelForProvider(utilityProvider, s.utilityModel)
 	if utilityModel == "" && strings.EqualFold(utilityProvider, "ollama") {
 		utilityModel = strings.TrimSpace(s.ollamaModel)
 		if utilityModel == "" && strings.EqualFold(modelProvider, "ollama") {
+			utilityModel = model
+		}
+	}
+	if utilityModel == "" && strings.EqualFold(utilityProvider, "llama_cpp") {
+		utilityModel = strings.TrimSpace(s.llamaModel)
+		if utilityModel == "" && strings.EqualFold(modelProvider, "llama_cpp") {
 			utilityModel = model
 		}
 	}
@@ -1930,6 +2003,9 @@ func (s *lcagentSession) prepareRun(prompt, displayPrompt string, opts lcagentRu
 		visionModel = modeladapter.NormalizeModelForProvider(visionCredentialProvider, visionModel)
 		if visionModel == "" && strings.EqualFold(visionCredentialProvider, "ollama") {
 			visionModel = strings.TrimSpace(s.ollamaModel)
+		}
+		if visionModel == "" && strings.EqualFold(visionCredentialProvider, "llama_cpp") {
+			visionModel = strings.TrimSpace(s.llamaModel)
 		}
 	}
 	visionAPIKeyName, visionAPIKey := s.providerCredentialLocked(visionCredentialProvider)
@@ -1981,6 +2057,7 @@ func (s *lcagentSession) prepareRun(prompt, displayPrompt string, opts lcagentRu
 		xiaomiBaseURL:       xiaomiBaseURL,
 		zaiBaseURL:          zaiBaseURL,
 		ollamaBaseURL:       ollamaBaseURL,
+		llamaBaseURL:        llamaBaseURL,
 		utilityProvider:     utilityProvider,
 		utilityModel:        utilityModel,
 		utilityReasoning:    utilityReasoning,
@@ -2144,6 +2221,9 @@ func (s *lcagentSession) launchPreparedRun(prepared lcagentPreparedRun) error {
 	if prepared.ollamaBaseURL != "" && (strings.EqualFold(prepared.credentialProvider, "ollama") || strings.EqualFold(prepared.utilityProvider, "ollama") || strings.EqualFold(lcagentResolvedVisionProvider(prepared.routePreset, prepared.provider, prepared.visionProvider), "ollama")) {
 		cmd.Env = setCommandEnv(cmd.Env, "OLLAMA_BASE_URL", prepared.ollamaBaseURL)
 	}
+	if prepared.llamaBaseURL != "" && (strings.EqualFold(prepared.credentialProvider, "llama_cpp") || strings.EqualFold(prepared.utilityProvider, "llama_cpp") || strings.EqualFold(lcagentResolvedVisionProvider(prepared.routePreset, prepared.provider, prepared.visionProvider), "llama_cpp")) {
+		cmd.Env = setCommandEnv(cmd.Env, "LLAMA_BASE_URL", prepared.llamaBaseURL)
+	}
 	if prepared.webSearchAPIKey != "" {
 		switch prepared.webSearchBackend {
 		case "exa":
@@ -2233,6 +2313,8 @@ func (s *lcagentSession) providerCredentialLocked(provider string) (string, stri
 		return "ZAI_API_KEY", strings.TrimSpace(s.zaiAPIKey)
 	case "ollama":
 		return "OLLAMA_API_KEY", strings.TrimSpace(s.ollamaAPIKey)
+	case "llama", "llama_cpp":
+		return "LLAMA_API_KEY", strings.TrimSpace(s.llamaAPIKey)
 	default:
 		return "", ""
 	}
@@ -3580,10 +3662,12 @@ func lcagentProviderValue(configured string) (string, error) {
 	switch value {
 	case "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value, nil
+	case "llama", "llamacpp", "llama-cpp", "llama_cpp":
+		return "llama_cpp", nil
 	case "zai", "z-ai", "z.ai":
 		return "zai", nil
 	default:
-		return "", fmt.Errorf("LCAgent provider must be one of: openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama")
+		return "", fmt.Errorf("LCAgent provider must be one of: openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp")
 	}
 }
 
@@ -3650,6 +3734,8 @@ func lcagentUtilityProviderValue(configured string) string {
 		return lcagentDefaultUtilityProvider
 	case "off", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value
+	case "llama", "llamacpp", "llama-cpp":
+		return "llama_cpp"
 	case "openrouter":
 		return "openrouter"
 	case "zai", "z-ai", "z.ai":
@@ -3696,6 +3782,8 @@ func lcagentVisionProviderValue(configured string) string {
 		return "main"
 	case "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value
+	case "llama", "llamacpp", "llama-cpp":
+		return "llama_cpp"
 	case "zai", "z-ai", "z.ai":
 		return "zai"
 	default:
@@ -3774,7 +3862,7 @@ func lcagentDefaultModel(provider string) string {
 		return modeladapter.DefaultXiaomiModel
 	case "zai":
 		return modeladapter.DefaultZaiModel
-	case "ollama":
+	case "ollama", "llama", "llama_cpp":
 		return ""
 	default:
 		return modeladapter.DefaultOpenRouterModel

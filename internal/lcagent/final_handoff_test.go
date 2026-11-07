@@ -130,6 +130,10 @@ func TestOpenRouterContextModelAwareBudgets(t *testing.T) {
 	if local.ModelContextWindowTokens != 0 || local.LoopCompactionCharThreshold != 600_000 {
 		t.Fatalf("unknown local model budget = %+v, want large profile fallback", local)
 	}
+	llama := openRouterContextOptionsForProfileAndModel(openRouterContextProfileLarge, "llama_cpp", "custom-local-model")
+	if llama.ModelContextWindowTokens != 0 || llama.LoopCompactionCharThreshold != 600_000 {
+		t.Fatalf("unknown llama.cpp model budget = %+v, want large profile fallback", llama)
+	}
 	if got := ContextCompactionApproxTokenBudgetForModel("large", "mlx", "custom-local-model"); got != 150_000 {
 		t.Fatalf("unknown mlx model approx token budget = %d, want 150000 profile fallback", got)
 	}
@@ -157,6 +161,7 @@ func TestContextCapacityAndCompactionBudget(t *testing.T) {
 		{"zai", "glm-5.3-unknown", 0, 212_500},
 		{"deepseek", "future-model", 0, 212_500},
 		{"ollama", "custom-model", 0, 50_000},
+		{"llama_cpp", "custom-model", 0, 50_000},
 	} {
 		t.Run(tt.provider+"/"+tt.model, func(t *testing.T) {
 			if got := ModelContextWindowTokens(tt.provider, tt.model); got != tt.window {

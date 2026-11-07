@@ -76,12 +76,14 @@ func unconfiguredAssistantMessage(backend config.AIBackend) string {
 		return "Chat is not connected yet. Choose MLX in /setup and confirm the local endpoint/model."
 	case config.AIBackendOllama:
 		return "Chat is not connected yet. Choose Ollama in /setup and confirm the local endpoint/model."
+	case config.AIBackendLlama:
+		return "Chat is not connected yet. Choose LLaMA Server in /setup and confirm the local endpoint/model."
 	case config.AIBackendDisabled:
 		return "Chat is disabled. Use /setup to enable a chat backend."
 	case config.AIBackendCodex, config.AIBackendOpenCode, config.AIBackendClaude:
-		return "Chat currently uses direct API inference, not embedded work sessions. Choose OpenAI API, OpenRouter, DeepSeek, Moonshot, Xiaomi, Z.ai, MLX, or Ollama for Chat while keeping project reports on your preferred backend."
+		return "Chat currently uses direct API inference, not embedded work sessions. Choose OpenAI API, OpenRouter, DeepSeek, Moonshot, Xiaomi, Z.ai, MLX, Ollama, or LLaMA Server for Chat while keeping project reports on your preferred backend."
 	default:
-		return "Chat is not connected yet. Chat supports direct API chat through OpenAI API, OpenRouter, DeepSeek, Moonshot, MLX, or Ollama."
+		return "Chat is not connected yet. Chat supports direct API chat through OpenAI API, OpenRouter, DeepSeek, Moonshot, MLX, Ollama, or LLaMA Server."
 	}
 }
 
@@ -90,7 +92,7 @@ func (a *Assistant) requiresExplicitModel() bool {
 		return true
 	}
 	switch a.backend {
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		return false
 	default:
 		return true

@@ -87,6 +87,11 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 			report.ContextWindow = meta.ContextWindow
 			report.ContextDetail = formatContextDetail(meta)
 		}
+	} else if opts.Backend == config.AIBackendLlama {
+		if meta, metaErr := llm.FetchLlamaServerMetadata(ctx, opts.BaseURL, opts.APIKey, minDuration(opts.Timeout, 10*time.Second)); metaErr == nil {
+			report.ContextWindow = meta.ContextWindow
+			report.ContextDetail = llm.FormatLlamaModelSummary(modelName, meta)
+		}
 	}
 
 	report.Cases = append(report.Cases, runTextCase(ctx, opts, textRunner))
@@ -101,6 +106,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 func normalizeOptions(opts Options) Options {
 	if opts.Timeout <= 0 {
 		opts.Timeout = defaultEvalTimeout
+	}
+	if opts.Backend == config.AIBackendLlama {
+		opts.BaseURL = llm.LlamaOpenAIBaseURL(opts.BaseURL)
 	}
 	return opts
 }
@@ -119,7 +127,7 @@ func runnersForOptions(opts Options) (llm.TextRunner, llm.JSONSchemaRunner, erro
 		return llm.NewOllamaTextRunner(opts.BaseURL, opts.Model, opts.Timeout, usage),
 			llm.NewOllamaJSONSchemaRunner(opts.BaseURL, opts.Model, opts.Timeout, usage),
 			nil
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendLlama, config.AIBackendZai:
 		if strings.TrimSpace(opts.BaseURL) == "" {
 			return nil, nil, fmt.Errorf("%s model eval requires a base URL", opts.Backend.Label())
 		}
@@ -144,7 +152,7 @@ func resolveEvalModel(ctx context.Context, opts Options) (string, error) {
 	switch opts.Backend {
 	case config.AIBackendOpenAIAPI:
 		return defaultOpenAIModel, nil
-	case config.AIBackendOllama, config.AIBackendMLX, config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi:
+	case config.AIBackendOllama, config.AIBackendMLX, config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendLlama, config.AIBackendZai:
 		discovery := llm.NewOpenAICompatibleModelDiscoveryWithAuthHeader(opts.BaseURL, opts.APIKey, minDuration(opts.Timeout, 15*time.Second), llm.OpenAICompatibleResponsesRunnerOptionsForProviderModel(string(opts.Backend), opts.Model, llm.OpenAICompatibleResponsesRunnerOptions{}).AuthHeader)
 		return discovery.FirstModel(ctx)
 	default:

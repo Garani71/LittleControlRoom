@@ -865,6 +865,57 @@ func TestOllamaClientListModelsAllowsBlankAPIKey(t *testing.T) {
 	}
 }
 
+func TestLlamaClientUsesOpenAICompatibleServerContract(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if got := r.Header.Get("Authorization"); got != "Bearer llama-key" {
+			t.Fatalf("Authorization = %q, want configured llama.cpp key", got)
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"Qwen3.5-9B-Q4_K_M.gguf"}]}`))
+		case "/v1/chat/completions":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["model"] != "Qwen3.5-9B-Q4_K_M.gguf" {
+				t.Fatalf("model = %#v", body["model"])
+			}
+			for _, key := range []string{"reasoning_effort", "reasoning", "thinking"} {
+				if _, exists := body[key]; exists {
+					t.Fatalf("llama.cpp request should leave %q to the server template: %#v", key, body[key])
+				}
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ready"}}]}`))
+		default:
+			t.Fatalf("path = %q, want /v1/models or /v1/chat/completions", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewLlamaClient(OpenRouterConfig{
+		APIKey:  "llama-key",
+		BaseURL: server.URL,
+		Model:   "Qwen3.5-9B-Q4_K_M.gguf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := client.ListModels(context.Background())
+	if err != nil || len(models) != 1 || models[0].ID != "Qwen3.5-9B-Q4_K_M.gguf" {
+		t.Fatalf("ListModels() = %#v, %v", models, err)
+	}
+	completion, err := client.CompleteWithOptions(context.Background(), []Message{{Role: "user", Content: "hello"}}, nil, CompletionOptions{ReasoningEffort: "high"})
+	if err != nil || completion.Message.Content != "ready" {
+		t.Fatalf("CompleteWithOptions() = %#v, %v", completion, err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want model list plus chat completion", requests)
+	}
+}
+
 func TestOllamaClientDisablesThinkingForChatCompletions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {

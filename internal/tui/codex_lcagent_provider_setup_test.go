@@ -12,6 +12,20 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func TestLCAgentProviderSetupTreatsLlamaAPIKeyAsOptional(t *testing.T) {
+	allFields := newSettingsFields(config.EditableSettings{})
+	for _, provider := range []string{"llama_cpp", "llama-cpp", "llama"} {
+		state := &codexLCAgentProviderSetupState{
+			Provider:     provider,
+			FieldIndexes: []int{settingsFieldLlamaAPIKey},
+			Fields:       []settingsField{allFields[settingsFieldLlamaAPIKey]},
+		}
+		if index, missing := state.missingRequiredCredentialField(); missing {
+			t.Errorf("provider %q requires optional llama.cpp API key at field index %d", provider, index)
+		}
+	}
+}
+
 func TestLCAgentModelPickerStagesProviderOverrideWhenConfigured(t *testing.T) {
 	projectPath := "/tmp/demo-lcagent-provider"
 	models := []codexapp.ModelOption{

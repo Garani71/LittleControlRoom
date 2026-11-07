@@ -846,6 +846,9 @@ type LaunchRequest struct {
 	LCAgentOllamaAPIKey        string
 	LCAgentOllamaBaseURL       string
 	LCAgentOllamaModel         string
+	LCAgentLlamaAPIKey         string
+	LCAgentLlamaBaseURL        string
+	LCAgentLlamaModel          string
 	LCAgentProviderAccessCheck bool
 	LCAgentRoutePreset         string
 	LCAgentProvider            string

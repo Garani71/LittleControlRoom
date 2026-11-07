@@ -103,7 +103,7 @@ func requestImageCount(t *testing.T, body map[string]json.RawMessage, provider s
 }
 
 func TestNativeImageConversationAcrossProviders(t *testing.T) {
-	for _, provider := range []string{"openai", "deepseek", "openrouter", "moonshot", "xiaomi", "ollama", "mlx"} {
+	for _, provider := range []string{"openai", "deepseek", "openrouter", "moonshot", "xiaomi", "ollama", "llama_cpp", "mlx"} {
 		t.Run(provider, func(t *testing.T) {
 			runner, trace := imageHarnessRunner(t)
 			mainRequests, qaRequests := 0, 0

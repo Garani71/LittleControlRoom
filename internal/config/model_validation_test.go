@@ -104,7 +104,7 @@ func TestModelMismatchesIgnoresBlankModels(t *testing.T) {
 
 // Routers and self-hosted runtimes serve arbitrary ids.
 func TestModelMismatchesPermissiveForOpenEndedBackends(t *testing.T) {
-	for _, backend := range []AIBackend{AIBackendOpenRouter, AIBackendOllama, AIBackendMLX} {
+	for _, backend := range []AIBackend{AIBackendOpenRouter, AIBackendOllama, AIBackendMLX, AIBackendLlama} {
 		cfg := Default()
 		cfg.BossChatBackend = backend
 		cfg.BossHelmModel = "some/locally-served-model"
@@ -120,6 +120,12 @@ func TestProviderForBackendSkipsAgentCLIs(t *testing.T) {
 		if got := ProviderForBackend(backend); got != "" {
 			t.Errorf("ProviderForBackend(%q) = %q, want empty", backend, got)
 		}
+	}
+}
+
+func TestProviderForBackendMapsLlamaServer(t *testing.T) {
+	if got := ProviderForBackend(AIBackendLlama); got != modelcatalog.ProviderLlama {
+		t.Fatalf("ProviderForBackend(llama) = %q, want %q", got, modelcatalog.ProviderLlama)
 	}
 }
 

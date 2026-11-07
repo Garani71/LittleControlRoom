@@ -123,12 +123,15 @@ func normalizeUtilityProvider(raw string) (string, error) {
 	switch value {
 	case "main", "same", "same-as-main":
 		return "main", nil
-	case "off", "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
+	case "off", "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama", "llama", "llama_cpp", "llama-cpp":
+		if value == "llama" || value == "llama-cpp" {
+			return "llama_cpp", nil
+		}
 		return value, nil
 	case "zai", "z-ai", "z.ai":
 		return "zai", nil
 	default:
-		return "", fmt.Errorf("utility provider must be one of: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama")
+		return "", fmt.Errorf("utility provider must be one of: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp")
 	}
 }
 
@@ -144,6 +147,8 @@ func normalizeMainProvider(provider string) string {
 		return "xiaomi"
 	case "ollama":
 		return "ollama"
+	case "llama", "llama_cpp", "llama-cpp":
+		return "llama_cpp"
 	default:
 		return "openrouter"
 	}
@@ -159,7 +164,7 @@ func defaultMainModelForProvider(provider string) string {
 		return modeladapter.DefaultMoonshotModel
 	case "xiaomi":
 		return modeladapter.DefaultXiaomiUtilityModel
-	case "ollama":
+	case "ollama", "llama", "llama_cpp", "llama-cpp":
 		return ""
 	default:
 		return modeladapter.DefaultOpenRouterModel

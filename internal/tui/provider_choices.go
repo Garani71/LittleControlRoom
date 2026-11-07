@@ -105,6 +105,12 @@ func (m Model) projectReportsProviderChoices(settings config.EditableSettings) [
 			Description: "The Ollama server must be running at the configured endpoint. Leave the model blank to use the first discovered local model.",
 		},
 		{
+			Value:       config.AIBackendLlama,
+			Label:       "LLaMA Server",
+			Summary:     "Writes project summaries and helper output through a local llama.cpp / llama serve OpenAI-compatible endpoint.",
+			Description: "The LLaMA server must be running at the configured endpoint (default http://127.0.0.1:9931/v1). Leave the model blank to use the first discovered local model.",
+		},
+		{
 			Value:       config.AIBackendOpenRouter,
 			Label:       "OpenRouter",
 			Summary:     "Writes project summaries and helper output through the shared OpenRouter API connection.",
@@ -211,6 +217,12 @@ func (m Model) bossChatProviderChoices(settings config.EditableSettings) []provi
 			Label:       "Ollama",
 			Summary:     "Lets /chat answer through your local Ollama OpenAI-compatible endpoint.",
 			Description: "The Ollama endpoint must be running. It uses the shared Ollama endpoint, API key, and model fields.",
+		},
+		{
+			Value:       config.AIBackendLlama,
+			Label:       "LLaMA Server",
+			Summary:     "Lets /chat answer through your local llama.cpp / llama serve OpenAI-compatible endpoint.",
+			Description: "The LLaMA endpoint must be running. It uses the shared LLaMA endpoint, API key, and model fields.",
 		},
 		{
 			Value:       config.AIBackendDisabled,
@@ -328,7 +340,7 @@ func bossChatProviderNextStep(choice providerChoice, settings config.EditableSet
 			return "Save zai_api_key in config.toml (or export ZAI_API_KEY), then save."
 		}
 		return "Save to use Z.ai for Chat."
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if choice.State == "ready" {
 			return "Save to use this local backend for Chat."
 		}

@@ -258,7 +258,7 @@ func defaultModelContextWindowTokens(provider, model string) (int64, bool) {
 		return 0, false
 	}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "ollama", "mlx":
+	case "ollama", "mlx", "llama", "llama_cpp":
 		return 0, false
 	}
 	return defaultHostedModelWindowTokens, true

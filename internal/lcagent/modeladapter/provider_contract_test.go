@@ -25,6 +25,7 @@ func TestProviderToolContinuationContract(t *testing.T) {
 		{"moonshot", NewMoonshotClient, false},
 		{"xiaomi", NewXiaomiClient, false},
 		{"ollama", NewOllamaClient, false},
+		{"llama_cpp", NewLlamaClient, false},
 		{"mlx", NewMLXClient, false},
 	}
 	for _, provider := range providers {
@@ -52,7 +53,11 @@ func TestProviderToolContinuationContract(t *testing.T) {
 						t.Fatalf("tool continuation lost: previous=%q input=%#v", req.PreviousID, req.Input)
 					}
 				} else {
-					if r.URL.Path != "/chat/completions" || req.PreviousID != "" || len(req.Messages) < 3 {
+					wantPath := "/chat/completions"
+					if provider.name == "llama_cpp" {
+						wantPath = "/v1/chat/completions"
+					}
+					if r.URL.Path != wantPath || req.PreviousID != "" || len(req.Messages) < 3 {
 						t.Fatalf("request %d: path=%q messages=%#v", requests, r.URL.Path, req.Messages)
 					}
 					if req.Messages[0].Role != "system" || req.Messages[0].Content != wantSystem || req.Messages[1].Role != "developer" || req.Messages[1].Content != wantDeveloper {

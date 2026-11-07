@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -4739,6 +4740,7 @@ func TestOpenRouterReasoningEffortForProviderIsModelAwareForMoonshot(t *testing.
 		{"moonshot", "kimi-k2.7-code", "low", ""},
 		{"moonshot", "", "low", ""},
 		{"ollama", "qwen3", "low", ""},
+		{"llama_cpp", "Qwen3.5-9B-Q4_K_M.gguf", "high", ""},
 		{"openrouter", "moonshotai/kimi-k3", "high", "high"},
 		{"deepseek", "deepseek-v4-pro", "max", "max"},
 	}
@@ -4746,6 +4748,29 @@ func TestOpenRouterReasoningEffortForProviderIsModelAwareForMoonshot(t *testing.
 		if got := openRouterReasoningEffortForProvider(tt.provider, tt.model, tt.effort); got != tt.want {
 			t.Fatalf("openRouterReasoningEffortForProvider(%q, %q, %q) = %q, want %q", tt.provider, tt.model, tt.effort, got, tt.want)
 		}
+	}
+}
+
+func TestResolveLlamaModelUsesV1Models(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Fatalf("path = %q, want /v1/models", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer llama-key" {
+			t.Fatalf("Authorization = %q, want configured key", got)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"Qwen3.5-9B-Q4_K_M.gguf"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("LLAMA_BASE_URL", server.URL)
+	t.Setenv("LLAMA_API_KEY", "llama-key")
+
+	model, err := resolveLlamaModel(context.Background(), "", time.Second)
+	if err != nil {
+		t.Fatalf("resolveLlamaModel() error = %v", err)
+	}
+	if model != "Qwen3.5-9B-Q4_K_M.gguf" {
+		t.Fatalf("model = %q", model)
 	}
 }
 

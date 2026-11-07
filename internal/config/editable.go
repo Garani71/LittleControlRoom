@@ -48,6 +48,9 @@ type EditableSettings struct {
 	OllamaBaseURL             string
 	OllamaAPIKey              string
 	OllamaModel               string
+	LlamaBaseURL              string
+	LlamaAPIKey               string
+	LlamaModel                string
 	IncludePaths              []string
 	ExcludePaths              []string
 	ExcludeProjectPatterns    []string
@@ -134,6 +137,9 @@ func EditableSettingsFromAppConfig(cfg AppConfig) EditableSettings {
 		OllamaBaseURL:             cfg.OllamaBaseURL,
 		OllamaAPIKey:              cfg.OllamaAPIKey,
 		OllamaModel:               cfg.OllamaModel,
+		LlamaBaseURL:              cfg.LlamaBaseURL,
+		LlamaAPIKey:               cfg.LlamaAPIKey,
+		LlamaModel:                cfg.LlamaModel,
 		IncludePaths:              append([]string(nil), cfg.IncludePaths...),
 		ExcludePaths:              append([]string(nil), cfg.ExcludePaths...),
 		ExcludeProjectPatterns:    append([]string(nil), cfg.ExcludeProjectPatterns...),
@@ -227,6 +233,8 @@ func (s EditableSettings) OpenAICompatibleModel(backend AIBackend) string {
 		return strings.TrimSpace(s.MLXModel)
 	case AIBackendOllama:
 		return strings.TrimSpace(s.OllamaModel)
+	case AIBackendLlama:
+		return strings.TrimSpace(s.LlamaModel)
 	default:
 		return ""
 	}
@@ -252,6 +260,8 @@ func (s *EditableSettings) SetOpenAICompatibleModel(backend AIBackend, model str
 		s.MLXModel = model
 	case AIBackendOllama:
 		s.OllamaModel = model
+	case AIBackendLlama:
+		s.LlamaModel = model
 	}
 }
 
@@ -367,7 +377,7 @@ func normalizeLCAgentModelForProvider(provider, model string) string {
 	return NormalizeModelForProvider(provider, model)
 }
 
-func ParseEditableSettings(aiBackend AIBackend, bossChatBackend AIBackend, openAIAPIKeyRaw, openRouterAPIKeyRaw, deepSeekAPIKeyRaw, moonshotAPIKeyRaw, xiaomiBaseURLRaw, xiaomiAPIKeyRaw, xiaomiModelRaw, bossHelmModelRaw, bossUtilityModelRaw, bossChatOllamaThinkingRaw, mlxBaseURLRaw, mlxAPIKeyRaw, mlxModelRaw, ollamaBaseURLRaw, ollamaAPIKeyRaw, ollamaModelRaw, includeRaw, excludeRaw, excludeProjectPatternsRaw, privacyPatternsRaw, claudePermissionModeRaw, codexLaunchPresetRaw, playwrightManagementModeRaw, playwrightDefaultBrowserRaw, playwrightLoginModeRaw, playwrightIsolationScopeRaw, hideReasoningSectionsRaw, privacyModeRaw, openCodeModelTierRaw, lcagentPathRaw, lcagentEnvFileRaw, lcagentRoutePresetRaw, lcagentProviderRaw, lcagentAutoRaw, lcagentAdminWriteRaw, lcagentToolProfileRaw, lcagentContextProfileRaw, lcagentRequestTimeoutRaw, lcagentUtilityProviderRaw, lcagentUtilityModelRaw, lcagentVisionProviderRaw, lcagentVisionModelRaw, lcagentWebSearchBackendRaw, lcagentWebSearchAPIKeyRaw, lcagentWebSearchEngineIDRaw, lcagentWebSearchURLRaw, activeRaw, stuckRaw, intervalRaw, mobileEnabledRaw, mobileInputEnabledRaw, mobileListenAddressRaw string) (EditableSettings, error) {
+func ParseEditableSettings(aiBackend AIBackend, bossChatBackend AIBackend, openAIAPIKeyRaw, openRouterAPIKeyRaw, deepSeekAPIKeyRaw, moonshotAPIKeyRaw, xiaomiBaseURLRaw, xiaomiAPIKeyRaw, xiaomiModelRaw, bossHelmModelRaw, bossUtilityModelRaw, bossChatOllamaThinkingRaw, mlxBaseURLRaw, mlxAPIKeyRaw, mlxModelRaw, ollamaBaseURLRaw, ollamaAPIKeyRaw, ollamaModelRaw, llamaBaseURLRaw, llamaAPIKeyRaw, llamaModelRaw, includeRaw, excludeRaw, excludeProjectPatternsRaw, privacyPatternsRaw, claudePermissionModeRaw, codexLaunchPresetRaw, playwrightManagementModeRaw, playwrightDefaultBrowserRaw, playwrightLoginModeRaw, playwrightIsolationScopeRaw, hideReasoningSectionsRaw, privacyModeRaw, openCodeModelTierRaw, lcagentPathRaw, lcagentEnvFileRaw, lcagentRoutePresetRaw, lcagentProviderRaw, lcagentAutoRaw, lcagentAdminWriteRaw, lcagentToolProfileRaw, lcagentContextProfileRaw, lcagentRequestTimeoutRaw, lcagentUtilityProviderRaw, lcagentUtilityModelRaw, lcagentVisionProviderRaw, lcagentVisionModelRaw, lcagentWebSearchBackendRaw, lcagentWebSearchAPIKeyRaw, lcagentWebSearchEngineIDRaw, lcagentWebSearchURLRaw, activeRaw, stuckRaw, intervalRaw, mobileEnabledRaw, mobileInputEnabledRaw, mobileListenAddressRaw string) (EditableSettings, error) {
 	parsedBackend, err := ParseAIBackend(string(aiBackend))
 	if err != nil {
 		return EditableSettings{}, err
@@ -399,6 +409,9 @@ func ParseEditableSettings(aiBackend AIBackend, bossChatBackend AIBackend, openA
 	ollamaBaseURL := strings.TrimSpace(ollamaBaseURLRaw)
 	ollamaAPIKey := strings.TrimSpace(ollamaAPIKeyRaw)
 	ollamaModel := strings.TrimSpace(ollamaModelRaw)
+	llamaBaseURL := strings.TrimSpace(llamaBaseURLRaw)
+	llamaAPIKey := strings.TrimSpace(llamaAPIKeyRaw)
+	llamaModel := strings.TrimSpace(llamaModelRaw)
 	lcagentPath, err := expandHome(strings.TrimSpace(lcagentPathRaw))
 	if err != nil {
 		return EditableSettings{}, fmt.Errorf("lcagent path: %w", err)
@@ -537,6 +550,9 @@ func ParseEditableSettings(aiBackend AIBackend, bossChatBackend AIBackend, openA
 		OllamaBaseURL:          ollamaBaseURL,
 		OllamaAPIKey:           ollamaAPIKey,
 		OllamaModel:            ollamaModel,
+		LlamaBaseURL:           llamaBaseURL,
+		LlamaAPIKey:            llamaAPIKey,
+		LlamaModel:             llamaModel,
 		IncludePaths:           includePaths,
 		ExcludePaths:           excludePaths,
 		ExcludeProjectPatterns: excludeProjectPatterns,
@@ -888,6 +904,15 @@ func renderEditableSettings(settings EditableSettings) string {
 	if value := strings.TrimSpace(settings.OllamaModel); value != "" {
 		lines = append(lines, fmt.Sprintf("ollama_model = %s", strconv.Quote(value)))
 	}
+	if value := strings.TrimSpace(settings.LlamaBaseURL); value != "" {
+		lines = append(lines, fmt.Sprintf("llama_base_url = %s", strconv.Quote(value)))
+	}
+	if value := strings.TrimSpace(settings.LlamaAPIKey); value != "" {
+		lines = append(lines, fmt.Sprintf("llama_api_key = %s", strconv.Quote(value)))
+	}
+	if value := strings.TrimSpace(settings.LlamaModel); value != "" {
+		lines = append(lines, fmt.Sprintf("llama_model = %s", strconv.Quote(value)))
+	}
 	if settings.OpenAIAPIKey != "" ||
 		strings.TrimSpace(settings.OpenRouterAPIKey) != "" ||
 		strings.TrimSpace(settings.OpenRouterModel) != "" ||
@@ -907,7 +932,10 @@ func renderEditableSettings(settings EditableSettings) string {
 		strings.TrimSpace(settings.MLXModel) != "" ||
 		strings.TrimSpace(settings.OllamaBaseURL) != "" ||
 		strings.TrimSpace(settings.OllamaAPIKey) != "" ||
-		strings.TrimSpace(settings.OllamaModel) != "" {
+		strings.TrimSpace(settings.OllamaModel) != "" ||
+		strings.TrimSpace(settings.LlamaBaseURL) != "" ||
+		strings.TrimSpace(settings.LlamaAPIKey) != "" ||
+		strings.TrimSpace(settings.LlamaModel) != "" {
 		lines = append(lines, "")
 	}
 	lines = append(lines, "include_paths = [")

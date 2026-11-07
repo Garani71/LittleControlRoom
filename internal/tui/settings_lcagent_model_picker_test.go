@@ -115,6 +115,25 @@ func TestSettingsLCAgentModelListConfigUsesOllamaConnection(t *testing.T) {
 	}
 }
 
+func TestSettingsLCAgentModelListConfigUsesLlamaCppConnection(t *testing.T) {
+	settings := config.EditableSettings{
+		LCAgentProvider: "llama_cpp",
+		LlamaBaseURL:    "http://127.0.0.1:9931",
+		LlamaAPIKey:     "llama-key",
+		LlamaModel:      "Qwen3.5-9B-Q4_K_M.gguf",
+	}
+	cfg, provider, current, ok := settingsLCAgentModelListConfig(settings, settingsFieldLCAgentModel)
+	if !ok {
+		t.Fatal("settingsLCAgentModelListConfig() ok = false")
+	}
+	if provider != "llama_cpp" || current != "Qwen3.5-9B-Q4_K_M.gguf" {
+		t.Fatalf("provider/current = %q/%q", provider, current)
+	}
+	if cfg.Provider != "llama_cpp" || cfg.Model != current || cfg.LlamaBaseURL != settings.LlamaBaseURL || cfg.LlamaAPIKey != settings.LlamaAPIKey || cfg.LlamaModel != settings.LlamaModel {
+		t.Fatalf("cfg = %#v", cfg)
+	}
+}
+
 func TestSettingsLCAgentModelPickerStoresOllamaBaseURLBeforeLoading(t *testing.T) {
 	settings := config.EditableSettings{LCAgentProvider: "ollama"}
 	m := Model{
@@ -194,14 +213,17 @@ func TestOpenEmbeddedLCAgentModelPickerUsesUnifiedPicker(t *testing.T) {
 		t.Fatalf("field index = %d, want main model", got.settingsLCAgentModelPicker.FieldIndex)
 	}
 	foundOllama := false
+	foundLlama := false
 	for _, option := range got.settingsLCAgentModelPicker.ProviderOptions {
 		if option.Value == "ollama" {
 			foundOllama = true
-			break
+		}
+		if option.Value == "llama_cpp" {
+			foundLlama = true
 		}
 	}
-	if !foundOllama {
-		t.Fatalf("provider options = %#v, want ollama", got.settingsLCAgentModelPicker.ProviderOptions)
+	if !foundOllama || !foundLlama {
+		t.Fatalf("provider options = %#v, want ollama and llama.cpp", got.settingsLCAgentModelPicker.ProviderOptions)
 	}
 }
 

@@ -40,6 +40,8 @@ func (m Model) bossChatConfigured() bool {
 		return strings.TrimSpace(settings.MLXBaseURL) != "" || config.AIBackendMLX.DefaultOpenAICompatibleBaseURL() != ""
 	case config.AIBackendOllama:
 		return strings.TrimSpace(settings.OllamaBaseURL) != "" || config.AIBackendOllama.DefaultOpenAICompatibleBaseURL() != ""
+	case config.AIBackendLlama:
+		return strings.TrimSpace(settings.LlamaBaseURL) != "" || config.AIBackendLlama.DefaultOpenAICompatibleBaseURL() != ""
 	default:
 		return false
 	}
@@ -69,6 +71,8 @@ func (m Model) bossSetupPromptReason() string {
 		return "Chat is set to MLX, but the local endpoint still needs setup."
 	case settings.BossChatBackend == config.AIBackendOllama:
 		return "Chat is set to Ollama, but the local endpoint still needs setup."
+	case settings.BossChatBackend == config.AIBackendLlama:
+		return "Chat is set to LLaMA Server, but the local endpoint still needs setup."
 	case settings.BossChatBackend == config.AIBackendOpenAIAPI && strings.TrimSpace(settings.OpenAIAPIKey) == "":
 		return "Chat is set to OpenAI API, but needs a saved OpenAI API key before it can start."
 	case settings.BossChatBackend == config.AIBackendOpenRouter && strings.TrimSpace(settings.OpenRouterAPIKey) == "":

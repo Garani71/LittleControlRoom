@@ -34,6 +34,9 @@ func CheckLCAgentVisionAccess(ctx context.Context, req LaunchRequest) (LCAgentVi
 		return LCAgentVisionCheckResult{}, err
 	}
 	mainModel := strings.TrimSpace(req.PendingModel)
+	if mainModel == "" && strings.EqualFold(provider, "llama_cpp") {
+		mainModel = strings.TrimSpace(req.LCAgentLlamaModel)
+	}
 	if mainModel == "" && routePreset == "" {
 		mainModel = lcagentDefaultModel(provider)
 	}
@@ -64,6 +67,9 @@ func CheckLCAgentVisionAccess(ctx context.Context, req LaunchRequest) (LCAgentVi
 	if visionModel == "" && strings.EqualFold(resolvedProvider, "ollama") {
 		visionModel = strings.TrimSpace(req.LCAgentOllamaModel)
 	}
+	if visionModel == "" && strings.EqualFold(resolvedProvider, "llama_cpp") {
+		visionModel = strings.TrimSpace(req.LCAgentLlamaModel)
+	}
 	if visionModel == "" {
 		visionModel = lcagentDefaultModel(resolvedProvider)
 	}
@@ -84,6 +90,9 @@ func CheckLCAgentVisionAccess(ctx context.Context, req LaunchRequest) (LCAgentVi
 		OllamaAPIKey:     req.LCAgentOllamaAPIKey,
 		OllamaBaseURL:    req.LCAgentOllamaBaseURL,
 		OllamaModel:      req.LCAgentOllamaModel,
+		LlamaAPIKey:      req.LCAgentLlamaAPIKey,
+		LlamaBaseURL:     req.LCAgentLlamaBaseURL,
+		LlamaModel:       req.LCAgentLlamaModel,
 		RequestTimeout:   req.LCAgentRequestTimeout,
 	}
 	client, err := lcagentModelListClient(resolvedProvider, cfg)

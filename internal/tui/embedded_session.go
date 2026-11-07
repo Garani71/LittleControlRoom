@@ -1146,6 +1146,9 @@ func (m Model) embeddedLaunchRequest(p model.ProjectSummary, provider codexapp.P
 		LCAgentOllamaAPIKey:        m.ollamaAPIKey(),
 		LCAgentOllamaBaseURL:       m.ollamaBaseURL(),
 		LCAgentOllamaModel:         m.ollamaModel(),
+		LCAgentLlamaAPIKey:         m.llamaAPIKey(),
+		LCAgentLlamaBaseURL:        m.llamaBaseURL(),
+		LCAgentLlamaModel:          m.llamaModel(),
 		LCAgentProviderAccessCheck: true,
 		LCAgentRoutePreset:         m.lcagentRoutePreset(),
 		LCAgentProvider:            m.lcagentProvider(),
@@ -1390,6 +1393,9 @@ func (m Model) lcagentLaunchRequestFromSettings(projectPath string, settings con
 		LCAgentOllamaAPIKey:        strings.TrimSpace(settings.OllamaAPIKey),
 		LCAgentOllamaBaseURL:       strings.TrimSpace(settings.OllamaBaseURL),
 		LCAgentOllamaModel:         strings.TrimSpace(settings.OllamaModel),
+		LCAgentLlamaAPIKey:         strings.TrimSpace(settings.LlamaAPIKey),
+		LCAgentLlamaBaseURL:        strings.TrimSpace(settings.LlamaBaseURL),
+		LCAgentLlamaModel:          strings.TrimSpace(settings.LlamaModel),
 		LCAgentProviderAccessCheck: true,
 		LCAgentRoutePreset:         strings.TrimSpace(settings.LCAgentRoutePreset),
 		LCAgentProvider:            strings.TrimSpace(settings.LCAgentProvider),
@@ -1576,6 +1582,18 @@ func (m Model) ollamaBaseURL() string {
 
 func (m Model) ollamaModel() string {
 	return strings.TrimSpace(m.currentSettingsBaseline().OllamaModel)
+}
+
+func (m Model) llamaAPIKey() string {
+	return strings.TrimSpace(m.currentSettingsBaseline().LlamaAPIKey)
+}
+
+func (m Model) llamaBaseURL() string {
+	return strings.TrimSpace(m.currentSettingsBaseline().LlamaBaseURL)
+}
+
+func (m Model) llamaModel() string {
+	return strings.TrimSpace(m.currentSettingsBaseline().LlamaModel)
 }
 
 func (m Model) lcagentPath() string {

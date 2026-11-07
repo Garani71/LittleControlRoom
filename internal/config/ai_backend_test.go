@@ -34,6 +34,8 @@ func TestParseAIBackendAcceptsMLXAndOllama(t *testing.T) {
 	}{
 		{raw: "mlx", want: AIBackendMLX},
 		{raw: "ollama", want: AIBackendOllama},
+		{raw: "llama_cpp", want: AIBackendLlama},
+		{raw: "llama", want: AIBackendLlama},
 	}
 	for _, tt := range tests {
 		got, err := ParseAIBackend(tt.raw)
@@ -86,11 +88,39 @@ func TestAIBackendLocalProviderHelpers(t *testing.T) {
 	if !AIBackendOllama.UsesLocalProviderPath() {
 		t.Fatalf("AIBackendOllama should use local provider path")
 	}
+	if !AIBackendLlama.UsesLocalProviderPath() {
+		t.Fatalf("AIBackendLlama should use local provider path")
+	}
 	if got := AIBackendMLX.DefaultOpenAICompatibleBaseURL(); got != "http://127.0.0.1:8080/v1" {
 		t.Fatalf("AIBackendMLX.DefaultOpenAICompatibleBaseURL() = %q", got)
 	}
 	if got := AIBackendOllama.DefaultOpenAICompatibleBaseURL(); got != "http://127.0.0.1:11434/v1" {
 		t.Fatalf("AIBackendOllama.DefaultOpenAICompatibleBaseURL() = %q", got)
+	}
+	if got := AIBackendLlama.DefaultOpenAICompatibleBaseURL(); got != "http://127.0.0.1:9931/v1" {
+		t.Fatalf("AIBackendLlama.DefaultOpenAICompatibleBaseURL() = %q", got)
+	}
+	if got := AIBackendLlama.Label(); got != "LLaMA Server" {
+		t.Fatalf("AIBackendLlama.Label() = %q, want LLaMA Server", got)
+	}
+}
+
+func TestNormalizeLlamaBaseURL(t *testing.T) {
+	tests := []struct {
+		name string
+		base string
+		want string
+	}{
+		{name: "bare server root", base: "http://llama.example:9931", want: "http://llama.example:9931/v1"},
+		{name: "already has v1", base: "http://llama.example:9931/v1/", want: "http://llama.example:9931/v1"},
+		{name: "default", want: AIBackendLlama.DefaultOpenAICompatibleBaseURL()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NormalizeLlamaBaseURL(tt.base); got != tt.want {
+				t.Fatalf("NormalizeLlamaBaseURL(%q) = %q, want %q", tt.base, got, tt.want)
+			}
+		})
 	}
 }
 

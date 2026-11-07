@@ -50,6 +50,14 @@ func (m *scriptedHelpChatModel) CompleteWithOptions(_ context.Context, messages 
 	return completion, nil
 }
 
+func TestHelpChatAgentLeavesLlamaReasoningToServerTemplate(t *testing.T) {
+	for _, provider := range []string{"llama_cpp", "llama"} {
+		if got := helpChatAgentCompletionOptions(provider, "local-model.gguf", "high").ReasoningEffort; got != "" {
+			t.Errorf("provider %q reasoning effort = %q, want template default", provider, got)
+		}
+	}
+}
+
 func TestHelpChatLCAgentUsesGeneratedHelpForRecording(t *testing.T) {
 	modelClient := &scriptedHelpChatModel{
 		model: "test-model",

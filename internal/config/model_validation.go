@@ -74,6 +74,8 @@ func ProviderForBackend(backend AIBackend) string {
 		return modelcatalog.ProviderOllama
 	case AIBackendMLX:
 		return modelcatalog.ProviderMLX
+	case AIBackendLlama:
+		return modelcatalog.ProviderLlama
 	default:
 		return ""
 	}

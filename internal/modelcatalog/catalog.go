@@ -41,11 +41,16 @@ const (
 	ProviderOpenRouter = "openrouter"
 	ProviderOllama     = "ollama"
 	ProviderMLX        = "mlx"
+	ProviderLlama      = "llama_cpp"
 )
 
 // Canonical normalizes a provider identifier for lookup.
 func Canonical(provider string) string {
-	return strings.ToLower(strings.TrimSpace(provider))
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "llama" || p == "llamacpp" {
+		return ProviderLlama
+	}
+	return p
 }
 
 // IsOpenEnded reports whether a provider accepts arbitrary model identifiers.
@@ -54,7 +59,7 @@ func Canonical(provider string) string {
 // strict check would produce false alarms. Validation must stay permissive here.
 func IsOpenEnded(provider string) bool {
 	switch Canonical(provider) {
-	case ProviderOpenRouter, ProviderOllama, ProviderMLX, "":
+	case ProviderOpenRouter, ProviderOllama, ProviderMLX, ProviderLlama, "":
 		return true
 	default:
 		return false

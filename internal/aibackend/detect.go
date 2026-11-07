@@ -51,6 +51,7 @@ type Snapshot struct {
 	Claude     Status
 	MLX        Status
 	Ollama     Status
+	Llama      Status
 }
 
 func Detect(ctx context.Context, cfg config.AppConfig) Snapshot {
@@ -68,6 +69,7 @@ func Detect(ctx context.Context, cfg config.AppConfig) Snapshot {
 		Claude:     detectClaudeCode(ctx),
 		MLX:        detectOpenAICompatibleLocal(ctx, cfg, config.AIBackendMLX),
 		Ollama:     detectOpenAICompatibleLocal(ctx, cfg, config.AIBackendOllama),
+		Llama:      detectOpenAICompatibleLocal(ctx, cfg, config.AIBackendLlama),
 	}
 }
 
@@ -83,7 +85,7 @@ func DetectStatus(ctx context.Context, cfg config.AppConfig, backend config.AIBa
 		return detectOpenCode(ctx)
 	case config.AIBackendClaude:
 		return detectClaudeCode(ctx)
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		return detectOpenAICompatibleLocal(ctx, cfg, backend)
 	case config.AIBackendDisabled:
 		return Status{
@@ -125,6 +127,8 @@ func (s Snapshot) StatusFor(backend config.AIBackend) Status {
 		return s.MLX
 	case config.AIBackendOllama:
 		return s.Ollama
+	case config.AIBackendLlama:
+		return s.Llama
 	case config.AIBackendDisabled:
 		return DetectStatus(nil, config.AppConfig{}, config.AIBackendDisabled)
 	default:
@@ -406,7 +410,41 @@ func enrichLocalModelMetadata(ctx context.Context, cfg config.AppConfig, backend
 		status.ContextWindow = meta.ContextWindow
 		status.ContextDetail = ollamaContextDetail(meta)
 		status.ContextWarning = localContextWarning(meta.ContextWindow)
+	case config.AIBackendLlama:
+		meta, err := llm.FetchLlamaServerMetadata(ctx, cfg.OpenAICompatibleBaseURL(backend), cfg.OpenAICompatibleAPIKey(backend), detectTimeout)
+		if err != nil {
+			status.ContextWarning = "LLaMA server metadata was not available."
+			return
+		}
+		status.ContextWindow = meta.ContextWindow
+		status.ContextDetail = llamaContextDetail(meta, status.ActiveModel)
+		status.ContextWarning = localContextWarning(meta.ContextWindow)
+		if summary := llm.FormatLlamaModelSummary(status.ActiveModel, meta); summary != "" {
+			status.Detail = fmt.Sprintf("%s ready at %s (%s)", status.Label, status.Endpoint, summary)
+		}
 	}
+}
+
+func llamaContextDetail(meta llm.LlamaServerMetadata, activeModel string) string {
+	parts := []string{}
+	ctxWindow := meta.ContextWindow
+	for _, m := range meta.Models {
+		if strings.EqualFold(m.ID, activeModel) && m.ContextWindow > 0 {
+			ctxWindow = m.ContextWindow
+			break
+		}
+	}
+	if ctxWindow > 0 {
+		parts = append(parts, fmt.Sprintf("max context %s tokens", formatContextTokenCount(ctxWindow)))
+	}
+	if meta.SupportsReasoning {
+		if len(meta.ReasoningLevels) > 0 {
+			parts = append(parts, "reasoning: "+strings.Join(meta.ReasoningLevels, "/"))
+		} else {
+			parts = append(parts, "reasoning supported")
+		}
+	}
+	return strings.Join(parts, " | ")
 }
 
 func ollamaContextDetail(meta llm.OllamaModelMetadata) string {

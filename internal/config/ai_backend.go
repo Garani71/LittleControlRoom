@@ -19,6 +19,7 @@ const (
 	AIBackendClaude     AIBackend = "claude_code"
 	AIBackendMLX        AIBackend = "mlx"
 	AIBackendOllama     AIBackend = "ollama"
+	AIBackendLlama      AIBackend = "llama_cpp"
 	AIBackendXiaomi     AIBackend = "xiaomi"
 	AIBackendZai        AIBackend = "zai"
 )
@@ -29,6 +30,7 @@ var selectableAIBackends = []AIBackend{
 	AIBackendClaude,
 	AIBackendMLX,
 	AIBackendOllama,
+	AIBackendLlama,
 	AIBackendOpenAIAPI,
 	AIBackendOpenRouter,
 	AIBackendDeepSeek,
@@ -87,8 +89,10 @@ func ParseAIBackend(raw string) (AIBackend, error) {
 		return AIBackendMLX, nil
 	case string(AIBackendOllama):
 		return AIBackendOllama, nil
+	case string(AIBackendLlama), "llama", "llamacpp":
+		return AIBackendLlama, nil
 	default:
-		return AIBackendUnset, fmt.Errorf("ai_backend must be one of disabled, openai_api, openrouter, deepseek, moonshot, xiaomi, zai, codex, opencode, claude_code, mlx, or ollama")
+		return AIBackendUnset, fmt.Errorf("ai_backend must be one of disabled, openai_api, openrouter, deepseek, moonshot, xiaomi, zai, codex, opencode, claude_code, mlx, ollama, or llama_cpp")
 	}
 }
 
@@ -124,8 +128,10 @@ func ParseBossChatBackend(raw string) (AIBackend, error) {
 		return AIBackendMLX, nil
 	case string(AIBackendOllama):
 		return AIBackendOllama, nil
+	case string(AIBackendLlama), "llama", "llamacpp":
+		return AIBackendLlama, nil
 	default:
-		return AIBackendUnset, fmt.Errorf("boss_chat_backend must be one of disabled, openai_api, openrouter, deepseek, moonshot, xiaomi, zai, mlx, or ollama")
+		return AIBackendUnset, fmt.Errorf("boss_chat_backend must be one of disabled, openai_api, openrouter, deepseek, moonshot, xiaomi, zai, mlx, ollama, or llama_cpp")
 	}
 }
 
@@ -161,6 +167,8 @@ func (b AIBackend) Label() string {
 		return "MLX"
 	case AIBackendOllama:
 		return "Ollama"
+	case AIBackendLlama:
+		return "LLaMA Server"
 	case AIBackendXiaomi:
 		return "Xiaomi MiMo"
 	case AIBackendZai:
@@ -178,7 +186,7 @@ func SelectableAIBackends() []AIBackend {
 
 func (b AIBackend) UsesLocalProviderPath() bool {
 	switch b {
-	case AIBackendCodex, AIBackendOpenCode, AIBackendClaude, AIBackendMLX, AIBackendOllama:
+	case AIBackendCodex, AIBackendOpenCode, AIBackendClaude, AIBackendMLX, AIBackendOllama, AIBackendLlama:
 		return true
 	default:
 		return false
@@ -210,6 +218,8 @@ func (b AIBackend) DefaultOpenAICompatibleBaseURL() string {
 		return "http://127.0.0.1:8080/v1"
 	case AIBackendOllama:
 		return "http://127.0.0.1:11434/v1"
+	case AIBackendLlama:
+		return "http://127.0.0.1:9931/v1"
 	case AIBackendXiaomi:
 		return "https://api.xiaomimimo.com/v1"
 	case AIBackendZai:
@@ -225,9 +235,25 @@ func (b AIBackend) DefaultOpenAICompatibleAPIKey() string {
 		return "mlx"
 	case AIBackendOllama:
 		return "ollama"
+	case AIBackendLlama:
+		return "llama"
 	default:
 		return ""
 	}
+}
+
+// NormalizeLlamaBaseURL returns the OpenAI-compatible v1 base URL expected by
+// llama.cpp and llama serve. Both bare server roots and already-normalized
+// URLs are accepted.
+func NormalizeLlamaBaseURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = AIBackendLlama.DefaultOpenAICompatibleBaseURL()
+	}
+	if strings.HasSuffix(strings.ToLower(base), "/v1") {
+		return base
+	}
+	return base + "/v1"
 }
 
 func (b AIBackend) DefaultProjectModel() string {
@@ -314,7 +340,7 @@ func ZaiCodingPlanBaseURLHint() string {
 
 func (b AIBackend) UsesOpenAICompatibleAPI() bool {
 	switch b {
-	case AIBackendOpenRouter, AIBackendDeepSeek, AIBackendMoonshot, AIBackendMLX, AIBackendOllama, AIBackendXiaomi, AIBackendZai:
+	case AIBackendOpenRouter, AIBackendDeepSeek, AIBackendMoonshot, AIBackendMLX, AIBackendOllama, AIBackendLlama, AIBackendXiaomi, AIBackendZai:
 		return true
 	default:
 		return false

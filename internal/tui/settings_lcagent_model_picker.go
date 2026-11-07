@@ -310,6 +310,9 @@ func settingsLCAgentModelListConfigForProvider(settings config.EditableSettings,
 	if strings.EqualFold(provider, "ollama") && strings.TrimSpace(current) == "" {
 		current = strings.TrimSpace(settings.OllamaModel)
 	}
+	if strings.EqualFold(provider, "llama_cpp") && strings.TrimSpace(current) == "" {
+		current = strings.TrimSpace(settings.LlamaModel)
+	}
 	cfg := codexapp.LCAgentModelListConfig{
 		Provider:         provider,
 		Model:            current,
@@ -326,6 +329,9 @@ func settingsLCAgentModelListConfigForProvider(settings config.EditableSettings,
 		OllamaAPIKey:     settings.OllamaAPIKey,
 		OllamaBaseURL:    settings.OllamaBaseURL,
 		OllamaModel:      settings.OllamaModel,
+		LlamaAPIKey:      settings.LlamaAPIKey,
+		LlamaBaseURL:     settings.LlamaBaseURL,
+		LlamaModel:       settings.LlamaModel,
 		RequestTimeout:   settings.LCAgentRequestTimeout,
 	}
 	return cfg, provider, current, true
@@ -1383,6 +1389,12 @@ func settingsLCAgentModelPickerAutoLabelForProvider(settings config.EditableSett
 			}
 			return "first local Ollama model"
 		}
+		if strings.EqualFold(provider, "llama_cpp") {
+			if model := strings.TrimSpace(settings.LlamaModel); model != "" {
+				return model
+			}
+			return "first llama.cpp model"
+		}
 		return lcagentDefaultModelForProvider(provider)
 	}
 	return settingsLCAgentMainModel(settings)
@@ -1449,7 +1461,7 @@ func settingsLCAgentModelPickerProviderSelection(options []settingsLCAgentProvid
 }
 
 func settingsLCAgentProviderOptionValueForModelField(raw string) string {
-	normalized := normalizeSettingsChoice(raw)
+	normalized := settingsLCAgentCanonicalProvider(raw)
 	switch normalized {
 	case "", "same", "same-as-main":
 		return "main"
@@ -1739,6 +1751,8 @@ func settingsLCAgentModelPickerProviderLabel(provider string) string {
 		return "Z.ai"
 	case "ollama":
 		return "Ollama"
+	case "llama_cpp", "llama", "llama-cpp":
+		return "llama.cpp"
 	default:
 		return "OpenRouter"
 	}
@@ -1864,6 +1878,8 @@ func settingsModelPickerAPIKeyField(provider string) int {
 		return settingsFieldZaiAPIKey
 	case "ollama":
 		return settingsFieldOllamaAPIKey
+	case "llama_cpp", "llama", "llama-cpp":
+		return settingsFieldLlamaAPIKey
 	default:
 		return -1
 	}
@@ -1877,6 +1893,8 @@ func settingsModelPickerBaseURLField(provider string) int {
 		return settingsFieldZaiBaseURL
 	case "ollama":
 		return settingsFieldOllamaBaseURL
+	case "llama_cpp", "llama", "llama-cpp":
+		return settingsFieldLlamaBaseURL
 	default:
 		return -1
 	}
@@ -1890,6 +1908,8 @@ func settingsModelPickerSavedBaseURL(settings config.EditableSettings, provider 
 		return strings.TrimSpace(settings.ZaiBaseURL)
 	case "ollama":
 		return strings.TrimSpace(settings.OllamaBaseURL)
+	case "llama_cpp", "llama", "llama-cpp":
+		return strings.TrimSpace(settings.LlamaBaseURL)
 	default:
 		return ""
 	}
@@ -1903,6 +1923,8 @@ func settingsModelPickerBaseURLLabel(provider string) string {
 		return "Z.ai base URL"
 	case "ollama":
 		return "Ollama base URL"
+	case "llama_cpp", "llama", "llama-cpp":
+		return "llama.cpp base URL"
 	default:
 		return "Base URL"
 	}
@@ -1916,6 +1938,8 @@ func settingsModelPickerBaseURLPlaceholder(provider string) string {
 		return config.AIBackendZai.DefaultOpenAICompatibleBaseURL()
 	case "ollama":
 		return config.AIBackendOllama.DefaultOpenAICompatibleBaseURL()
+	case "llama_cpp", "llama", "llama-cpp":
+		return config.AIBackendLlama.DefaultOpenAICompatibleBaseURL()
 	default:
 		return "https://provider.example/v1"
 	}
@@ -1946,6 +1970,10 @@ func settingsModelPickerAPIKeyFallbackText(settings config.EditableSettings, fie
 			endpoint = config.AIBackendOllama.DefaultOpenAICompatibleBaseURL()
 		}
 		return "Blank uses the local Ollama endpoint at " + endpoint + "; the API key is optional for the default server."
+	}
+	if strings.EqualFold(settingsLCAgentCanonicalProvider(provider), "llama_cpp") {
+		endpoint := config.NormalizeLlamaBaseURL(settings.LlamaBaseURL)
+		return "Blank uses the local llama.cpp endpoint at " + endpoint + "; the API key is optional for the default server."
 	}
 	keyName := lcagentProviderAPIKeyName(provider)
 	if settingsFieldUsesLCAgentModelPicker(fieldIndex) {
@@ -2016,6 +2044,8 @@ func settingsLCAgentPickerProviderSortOrder(provider string) int {
 		return 4
 	case "ollama":
 		return 5
+	case "llama_cpp", "llama", "llama-cpp":
+		return 6
 	default:
 		return 100
 	}

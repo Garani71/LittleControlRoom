@@ -654,6 +654,9 @@ func (s *Service) ApplyEditableSettings(settings config.EditableSettings) error 
 	s.cfg.OllamaBaseURL = strings.TrimSpace(settings.OllamaBaseURL)
 	s.cfg.OllamaAPIKey = strings.TrimSpace(settings.OllamaAPIKey)
 	s.cfg.OllamaModel = strings.TrimSpace(settings.OllamaModel)
+	s.cfg.LlamaBaseURL = strings.TrimSpace(settings.LlamaBaseURL)
+	s.cfg.LlamaAPIKey = strings.TrimSpace(settings.LlamaAPIKey)
+	s.cfg.LlamaModel = strings.TrimSpace(settings.LlamaModel)
 	s.cfg.IncludePaths = append([]string(nil), settings.IncludePaths...)
 	s.cfg.ExcludePaths = append([]string(nil), settings.ExcludePaths...)
 	s.cfg.ExcludeProjectPatterns = append([]string(nil), settings.ExcludeProjectPatterns...)
@@ -776,6 +779,15 @@ func editableSettingsRequireAIClientRefresh(current config.AppConfig, settings c
 		return true
 	}
 	if strings.TrimSpace(current.OllamaModel) != strings.TrimSpace(settings.OllamaModel) {
+		return true
+	}
+	if strings.TrimSpace(current.LlamaBaseURL) != strings.TrimSpace(settings.LlamaBaseURL) {
+		return true
+	}
+	if strings.TrimSpace(current.LlamaAPIKey) != strings.TrimSpace(settings.LlamaAPIKey) {
+		return true
+	}
+	if strings.TrimSpace(current.LlamaModel) != strings.TrimSpace(settings.LlamaModel) {
 		return true
 	}
 	return strings.TrimSpace(current.OpenCodeModelTier) != strings.TrimSpace(settings.OpenCodeModelTier)
@@ -942,7 +954,7 @@ func (s *Service) NewBossTextRunner() (llm.TextRunner, string, config.AIBackend)
 	switch backend {
 	case config.AIBackendOpenAIAPI:
 		return llm.NewResponsesTextClient(strings.TrimSpace(cfg.OpenAIAPIKey), bossAssistantHTTPTimeout, usageTracker), modelName, backend
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if backend == config.AIBackendOllama {
 			return llm.NewOllamaTextRunnerWithOptions(cfg.OpenAICompatibleBaseURL(backend), modelName, bossAssistantHTTPTimeout, usageTracker, llm.OllamaChatOptions{
 				Think: cfg.BossChatOllamaThinking,
@@ -968,7 +980,7 @@ func (s *Service) NewBossJSONRunner() (llm.JSONSchemaRunner, string, config.AIBa
 	switch backend {
 	case config.AIBackendOpenAIAPI:
 		return llm.NewResponsesClient(strings.TrimSpace(cfg.OpenAIAPIKey), bossAssistantHTTPTimeout, usageTracker), modelName, backend
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if backend == config.AIBackendOllama {
 			return llm.NewOllamaJSONSchemaRunner(cfg.OpenAICompatibleBaseURL(backend), modelName, bossAssistantHTTPTimeout, usageTracker), modelName, backend
 		}
@@ -992,7 +1004,7 @@ func (s *Service) NewBossUtilityJSONRunner() (llm.JSONSchemaRunner, string, conf
 	switch backend {
 	case config.AIBackendOpenAIAPI:
 		return llm.NewResponsesClient(strings.TrimSpace(cfg.OpenAIAPIKey), bossAssistantHTTPTimeout, usageTracker), modelName, backend
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if backend == config.AIBackendOllama {
 			return llm.NewOllamaJSONSchemaRunner(cfg.OpenAICompatibleBaseURL(backend), modelName, bossAssistantHTTPTimeout, usageTracker), modelName, backend
 		}
@@ -1044,13 +1056,13 @@ func bossHelmModelCandidate(cfg config.AppConfig, backend config.AIBackend) stri
 	switch backend {
 	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi:
 		return backend.DefaultBossHelmModel()
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if modelName := strings.TrimSpace(cfg.OpenAICompatibleModel(backend)); modelName != "" {
 			return modelName
 		}
 	}
 	switch backend {
-	case config.AIBackendOpenRouter, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		return ""
 	}
 	return config.DefaultBossHelmModel
@@ -1074,7 +1086,7 @@ func bossUtilityModelCandidate(cfg config.AppConfig, backend config.AIBackend) s
 	switch backend {
 	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi:
 		return backend.DefaultBossUtilityModel()
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if modelName := strings.TrimSpace(cfg.OpenAICompatibleModel(backend)); modelName != "" {
 			return modelName
 		}
@@ -1142,7 +1154,7 @@ func (s *Service) configureAIClientsLocked() {
 			todoClient = todoworktree.NewClaudeClientWithUsageTrackerInDataDir(s.cfg.DataDir, s.llmUsageTracker)
 			titleAssessor = newScratchTaskTitleLLMAssessor(scratchTaskTitleClaudeLocalRunnerModel, llm.NewClaudePrintRunnerInDataDir(s.cfg.DataDir, 60*time.Second, s.llmUsageTracker), "")
 		}
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if selectedStatus.Ready {
 			baseURL := s.cfg.OpenAICompatibleBaseURL(selectedBackend)
 			apiKey := s.cfg.OpenAICompatibleAPIKey(selectedBackend)

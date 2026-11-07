@@ -114,7 +114,7 @@ func (a *Assistant) replyWithLCAgent(ctx context.Context, req AssistantRequest, 
 func helpChatAgentCompletionOptions(provider, modelName, configuredEffort string) modeladapter.CompletionOptions {
 	effort := strings.TrimSpace(configuredEffort)
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "ollama", "mlx":
+	case "ollama", "mlx", "llama_cpp", "llama":
 		effort = ""
 	case "moonshot":
 		if !modeladapter.MoonshotSupportsReasoningEffort(modelName) {

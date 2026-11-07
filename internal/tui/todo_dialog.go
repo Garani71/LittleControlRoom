@@ -1593,6 +1593,9 @@ func (m Model) openPinnedTodoWorkSession(item model.TodoItem) (tea.Model, tea.Cm
 		LCAgentOllamaAPIKey:        m.ollamaAPIKey(),
 		LCAgentOllamaBaseURL:       m.ollamaBaseURL(),
 		LCAgentOllamaModel:         m.ollamaModel(),
+		LCAgentLlamaAPIKey:         m.llamaAPIKey(),
+		LCAgentLlamaBaseURL:        m.llamaBaseURL(),
+		LCAgentLlamaModel:          m.llamaModel(),
 		LCAgentProviderAccessCheck: true,
 		LCAgentRoutePreset:         m.lcagentRoutePreset(),
 		LCAgentProvider:            m.lcagentProvider(),
@@ -1810,6 +1813,9 @@ func (m Model) startTodoInProjectPath(projectPath string, todoID int64, todoText
 		LCAgentOllamaAPIKey:        m.ollamaAPIKey(),
 		LCAgentOllamaBaseURL:       m.ollamaBaseURL(),
 		LCAgentOllamaModel:         m.ollamaModel(),
+		LCAgentLlamaAPIKey:         m.llamaAPIKey(),
+		LCAgentLlamaBaseURL:        m.llamaBaseURL(),
+		LCAgentLlamaModel:          m.llamaModel(),
 		LCAgentProviderAccessCheck: true,
 		LCAgentRoutePreset:         m.lcagentRoutePreset(),
 		LCAgentProvider:            m.lcagentProvider(),
@@ -2936,7 +2942,7 @@ func todoCopyLCAgentReadiness(settings config.EditableSettings) todoCopyProvider
 	if keyName == "" {
 		return todoCopyProviderReadiness{
 			State:  "needs config",
-			Detail: "Unknown LCAgent provider " + provider + ". Open /settings and choose openrouter, openai, deepseek, moonshot, xiaomi, or ollama.",
+			Detail: "Unknown LCAgent provider " + provider + ". Open /settings and choose openrouter, openai, deepseek, moonshot, xiaomi, ollama, or llama.cpp.",
 			Style:  detailWarningStyle,
 		}
 	}

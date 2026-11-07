@@ -1530,6 +1530,15 @@ func (m Model) enrichEmbeddedLaunchRequestBase(req codexapp.LaunchRequest) codex
 		if strings.TrimSpace(req.LCAgentOllamaModel) == "" {
 			req.LCAgentOllamaModel = m.ollamaModel()
 		}
+		if strings.TrimSpace(req.LCAgentLlamaAPIKey) == "" {
+			req.LCAgentLlamaAPIKey = m.llamaAPIKey()
+		}
+		if strings.TrimSpace(req.LCAgentLlamaBaseURL) == "" {
+			req.LCAgentLlamaBaseURL = m.llamaBaseURL()
+		}
+		if strings.TrimSpace(req.LCAgentLlamaModel) == "" {
+			req.LCAgentLlamaModel = m.llamaModel()
+		}
 		if strings.TrimSpace(req.LCAgentRoutePreset) == "" {
 			setup := m.lcagentRoutePreset()
 			if config.LCAgentUsesSingleModel(setup) || (strings.TrimSpace(req.PendingModel) == "" && strings.TrimSpace(req.PendingReasoning) == "") {

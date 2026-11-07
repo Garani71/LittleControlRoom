@@ -49,6 +49,9 @@ type AppConfig struct {
 	OllamaBaseURL             string
 	OllamaAPIKey              string
 	OllamaModel               string
+	LlamaBaseURL              string
+	LlamaAPIKey               string
+	LlamaModel                string
 	IncludePaths              []string
 	ExcludePaths              []string
 	ExcludeProjectPatterns    []string
@@ -163,6 +166,8 @@ func (c AppConfig) OpenAICompatibleBaseURL(backend AIBackend) string {
 		return trimmedOrDefault(c.MLXBaseURL, backend.DefaultOpenAICompatibleBaseURL())
 	case AIBackendOllama:
 		return trimmedOrDefault(c.OllamaBaseURL, backend.DefaultOpenAICompatibleBaseURL())
+	case AIBackendLlama:
+		return NormalizeLlamaBaseURL(trimmedOrDefault(c.LlamaBaseURL, backend.DefaultOpenAICompatibleBaseURL()))
 	default:
 		return ""
 	}
@@ -184,6 +189,8 @@ func (c AppConfig) OpenAICompatibleAPIKey(backend AIBackend) string {
 		return trimmedOrDefault(c.MLXAPIKey, backend.DefaultOpenAICompatibleAPIKey())
 	case AIBackendOllama:
 		return trimmedOrDefault(c.OllamaAPIKey, backend.DefaultOpenAICompatibleAPIKey())
+	case AIBackendLlama:
+		return trimmedOrDefault(c.LlamaAPIKey, backend.DefaultOpenAICompatibleAPIKey())
 	default:
 		return ""
 	}
@@ -207,6 +214,8 @@ func (c AppConfig) OpenAICompatibleModel(backend AIBackend) string {
 		return strings.TrimSpace(c.MLXModel)
 	case AIBackendOllama:
 		return strings.TrimSpace(c.OllamaModel)
+	case AIBackendLlama:
+		return strings.TrimSpace(c.LlamaModel)
 	default:
 		return ""
 	}
@@ -241,6 +250,9 @@ type fileConfig struct {
 	OllamaBaseURL             *string                  `toml:"ollama_base_url"`
 	OllamaAPIKey              *string                  `toml:"ollama_api_key"`
 	OllamaModel               *string                  `toml:"ollama_model"`
+	LlamaBaseURL              *string                  `toml:"llama_base_url"`
+	LlamaAPIKey               *string                  `toml:"llama_api_key"`
+	LlamaModel                *string                  `toml:"llama_model"`
 	IncludePaths              *[]string                `toml:"include_paths"`
 	ExcludePaths              *[]string                `toml:"exclude_paths"`
 	ExcludeProjectPatterns    *[]string                `toml:"exclude_project_patterns"`
@@ -376,16 +388,16 @@ func Parse(subcmd string, args []string) (AppConfig, error) {
 	lcagentPath := fs.String("lcagent-path", cfg.LCAgentPath, "Path to lcagent executable")
 	lcagentEnvFile := fs.String("lcagent-env-file", cfg.LCAgentEnvFile, "Path to lcagent env file containing provider credentials")
 	lcagentRoutePreset := fs.String("lcagent-route-preset", cfg.LCAgentRoutePreset, "LCAgent model setup: single-model, blank (custom), quality, mimo-2.5-pro-low, mimo-2.5-pro-high, mimo-2.5-pro-max, glm-5.1, or cheap-scout")
-	lcagentProvider := fs.String("lcagent-provider", cfg.LCAgentProvider, "LCAgent provider: openrouter, openai, deepseek, moonshot, xiaomi, zai, or ollama")
+	lcagentProvider := fs.String("lcagent-provider", cfg.LCAgentProvider, "LCAgent provider: openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or llama_cpp")
 	lcagentAuto := fs.String("lcagent-auto", cfg.LCAgentAuto, "LCAgent permission level: off, low, or medium")
 	lcagentAdminWrite := fs.Bool("lcagent-admin-write", cfg.LCAgentAdminWrite, "Allow LCAgent write tools to edit absolute paths outside the workspace")
 	lcagentToolProfile := fs.String("lcagent-tool-profile", cfg.LCAgentToolProfile, "LCAgent file tool budget profile: balanced or generous")
 	lcagentContextProfile := fs.String("lcagent-context-profile", cfg.LCAgentContextProfile, "LCAgent provider loop context profile: balanced or large; known model windows adapt packing budgets and unknown hosted models assume a 250k window")
 	lcagentRequestTimeout := fs.Duration("lcagent-request-timeout", cfg.LCAgentRequestTimeout, "LCAgent provider HTTP request timeout")
-	lcagentUtilityProvider := fs.String("lcagent-utility-provider", cfg.LCAgentUtilityProvider, "LCAgent utility provider for oversized search refinement: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, or ollama")
+	lcagentUtilityProvider := fs.String("lcagent-utility-provider", cfg.LCAgentUtilityProvider, "LCAgent utility provider for oversized search refinement: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or llama_cpp")
 	lcagentUtilityModel := fs.String("lcagent-utility-model", cfg.LCAgentUtilityModel, "LCAgent utility model for oversized search refinement; blank with provider main uses the main model")
 	lcagentUtilityReasoning := fs.String("lcagent-utility-reasoning-effort", cfg.LCAgentUtilityReasoning, "Optional reasoning effort for the LCAgent utility model")
-	lcagentVisionProvider := fs.String("lcagent-vision-provider", cfg.LCAgentVisionProvider, "LCAgent image-analysis provider: auto, off, main, openrouter, openai, deepseek, moonshot, xiaomi, zai, or ollama")
+	lcagentVisionProvider := fs.String("lcagent-vision-provider", cfg.LCAgentVisionProvider, "LCAgent image-analysis provider: auto, off, main, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or llama_cpp")
 	lcagentVisionModel := fs.String("lcagent-vision-model", cfg.LCAgentVisionModel, "LCAgent image-analysis model; blank with provider main uses the main model")
 	lcagentVisionReasoning := fs.String("lcagent-vision-reasoning-effort", cfg.LCAgentVisionReasoning, "Optional reasoning effort for the LCAgent vision model")
 	lcagentWebSearchBackend := fs.String("lcagent-web-search-backend", cfg.LCAgentWebSearchBackend, "LCAgent web search backend: off, exa, google, searxng, or browser")
@@ -694,6 +706,9 @@ func applyConfigFile(cfg *AppConfig) error {
 	applyOptionalTrimmedString(&cfg.OllamaBaseURL, fc.OllamaBaseURL)
 	applyOptionalTrimmedString(&cfg.OllamaAPIKey, fc.OllamaAPIKey)
 	applyOptionalTrimmedString(&cfg.OllamaModel, fc.OllamaModel)
+	applyOptionalTrimmedString(&cfg.LlamaBaseURL, fc.LlamaBaseURL)
+	applyOptionalTrimmedString(&cfg.LlamaAPIKey, fc.LlamaAPIKey)
+	applyOptionalTrimmedString(&cfg.LlamaModel, fc.LlamaModel)
 	if fc.ExcludePaths != nil {
 		excludePaths, err := normalizePaths(*fc.ExcludePaths)
 		if err != nil {
@@ -1045,10 +1060,12 @@ func parseLCAgentProvider(raw string) (string, error) {
 	switch value {
 	case "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value, nil
+	case "llama", "llamacpp", "llama-cpp", "llama_cpp":
+		return "llama_cpp", nil
 	case "zai", "z-ai", "z.ai":
 		return "zai", nil
 	default:
-		return "", fmt.Errorf("lcagent-provider must be one of: openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama")
+		return "", fmt.Errorf("lcagent-provider must be one of: openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp")
 	}
 }
 
@@ -1102,10 +1119,12 @@ func parseLCAgentUtilityProvider(raw string) (string, error) {
 		return "main", nil
 	case "off", "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value, nil
+	case "llama", "llamacpp", "llama-cpp":
+		return "llama_cpp", nil
 	case "zai", "z-ai", "z.ai":
 		return "zai", nil
 	default:
-		return "", fmt.Errorf("lcagent-utility-provider must be one of: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama")
+		return "", fmt.Errorf("lcagent-utility-provider must be one of: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp")
 	}
 }
 
@@ -1120,10 +1139,12 @@ func parseLCAgentVisionProvider(raw string) (string, error) {
 		return "main", nil
 	case "auto", "off", "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "ollama":
 		return value, nil
+	case "llama", "llamacpp", "llama-cpp":
+		return "llama_cpp", nil
 	case "zai", "z-ai", "z.ai":
 		return "zai", nil
 	default:
-		return "", fmt.Errorf("lcagent-vision-provider must be one of: auto, off, main, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama")
+		return "", fmt.Errorf("lcagent-vision-provider must be one of: auto, off, main, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp")
 	}
 }
 

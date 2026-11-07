@@ -152,6 +152,9 @@ func hydrateScoutRoute(cfg config.AppConfig, route lcagent.ScoutRoute, explicit 
 	case "ollama":
 		route.APIKey = cfg.OpenAICompatibleAPIKey(config.AIBackendOllama)
 		route.BaseURL = cfg.OpenAICompatibleBaseURL(config.AIBackendOllama)
+	case "llama_cpp", "llama":
+		route.APIKey = cfg.OpenAICompatibleAPIKey(config.AIBackendLlama)
+		route.BaseURL = cfg.OpenAICompatibleBaseURL(config.AIBackendLlama)
 	}
 	return route
 }
@@ -160,7 +163,7 @@ func scoutProviderForBackend(backend config.AIBackend) string {
 	switch backend {
 	case config.AIBackendOpenAIAPI:
 		return "openai"
-	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		return string(backend)
 	default:
 		return ""

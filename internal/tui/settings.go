@@ -49,6 +49,9 @@ const (
 	settingsFieldOllamaBaseURL
 	settingsFieldOllamaAPIKey
 	settingsFieldOllamaModel
+	settingsFieldLlamaBaseURL
+	settingsFieldLlamaAPIKey
+	settingsFieldLlamaModel
 	settingsFieldLCAgentPath
 	settingsFieldLCAgentEnvFile
 	settingsFieldLCAgentRoutePreset
@@ -848,6 +851,9 @@ func (m Model) saveSettingsFromFields() (tea.Model, tea.Cmd) {
 		m.settingsFieldValue(settingsFieldOllamaBaseURL),
 		m.settingsFieldValue(settingsFieldOllamaAPIKey),
 		m.settingsFieldValue(settingsFieldOllamaModel),
+		m.settingsFieldValue(settingsFieldLlamaBaseURL),
+		m.settingsFieldValue(settingsFieldLlamaAPIKey),
+		m.settingsFieldValue(settingsFieldLlamaModel),
 		m.settingsFieldValue(settingsFieldIncludePaths),
 		m.settingsFieldValue(settingsFieldExcludePaths),
 		m.settingsFieldValue(settingsFieldExcludeProjectPatterns),
@@ -1252,7 +1258,9 @@ func (m Model) settingsFieldVisible(index int) bool {
 	case settingsFieldMLXBaseURL, settingsFieldMLXAPIKey, settingsFieldMLXModel:
 		return settingsOpenAICompatibleFieldsRelevant(settings, config.AIBackendMLX)
 	case settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel:
-		return settingsOpenAICompatibleFieldsRelevant(settings, config.AIBackendOllama)
+		return settingsOpenAICompatibleFieldsRelevant(settings, config.AIBackendOllama) || settingsLCAgentCredentialFieldRelevant(settings, "ollama")
+	case settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel:
+		return settingsOpenAICompatibleFieldsRelevant(settings, config.AIBackendLlama) || settingsLCAgentCredentialFieldRelevant(settings, "llama_cpp")
 	case settingsFieldLCAgentUtilityModel, settingsFieldLCAgentVisionModel, settingsFieldLCAgentUtilityReasoning, settingsFieldLCAgentVisionReasoning:
 		return !config.LCAgentUsesSingleModel(settings.LCAgentRoutePreset)
 	case settingsFieldLCAgentWebSearchAPIKey:
@@ -1283,6 +1291,7 @@ func settingsFieldIsSensitiveAPIKey(index int) bool {
 		settingsFieldZaiAPIKey,
 		settingsFieldMLXAPIKey,
 		settingsFieldOllamaAPIKey,
+		settingsFieldLlamaAPIKey,
 		settingsFieldLCAgentWebSearchAPIKey:
 		return true
 	default:
@@ -1309,6 +1318,8 @@ func (m Model) settingsSensitiveAPIKeyBaselineValue(index int) string {
 		return strings.TrimSpace(settings.MLXAPIKey)
 	case settingsFieldOllamaAPIKey:
 		return strings.TrimSpace(settings.OllamaAPIKey)
+	case settingsFieldLlamaAPIKey:
+		return strings.TrimSpace(settings.LlamaAPIKey)
 	case settingsFieldLCAgentWebSearchAPIKey:
 		return strings.TrimSpace(settings.LCAgentWebSearchAPIKey)
 	default:
@@ -1429,6 +1440,8 @@ func settingsProviderDetailField(backend config.AIBackend) int {
 		return settingsFieldMLXBaseURL
 	case config.AIBackendOllama:
 		return settingsFieldOllamaBaseURL
+	case config.AIBackendLlama:
+		return settingsFieldLlamaBaseURL
 	default:
 		return -1
 	}
@@ -1523,6 +1536,8 @@ func settingsProjectProviderConnectionFields(backend config.AIBackend) []int {
 		return []int{settingsFieldMLXBaseURL, settingsFieldMLXAPIKey, settingsFieldMLXModel}
 	case config.AIBackendOllama:
 		return []int{settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel}
+	case config.AIBackendLlama:
+		return []int{settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel}
 	default:
 		return nil
 	}
@@ -1558,6 +1573,8 @@ func settingsBossProviderConnectionFields(backend config.AIBackend) []int {
 		return []int{settingsFieldMLXBaseURL, settingsFieldMLXAPIKey, settingsFieldMLXModel}
 	case config.AIBackendOllama:
 		return []int{settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel}
+	case config.AIBackendLlama:
+		return []int{settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel}
 	default:
 		return nil
 	}
@@ -1598,6 +1615,11 @@ func appendSettingsLCAgentConnectionFields(fields []int, provider string) []int 
 		fields = appendUniqueSettingsField(fields, settingsFieldOllamaAPIKey)
 		fields = appendUniqueSettingsField(fields, settingsFieldOllamaModel)
 		return fields
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		fields = appendUniqueSettingsField(fields, settingsFieldLlamaBaseURL)
+		fields = appendUniqueSettingsField(fields, settingsFieldLlamaAPIKey)
+		fields = appendUniqueSettingsField(fields, settingsFieldLlamaModel)
+		return fields
 	}
 	if credentialField := settingsLCAgentCredentialFieldForProvider(provider); credentialField >= 0 {
 		fields = appendUniqueSettingsField(fields, credentialField)
@@ -1628,6 +1650,8 @@ func settingsLCAgentCredentialFieldForProvider(provider string) int {
 		return settingsFieldZaiAPIKey
 	case "ollama":
 		return settingsFieldOllamaAPIKey
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		return settingsFieldLlamaAPIKey
 	default:
 		return -1
 	}
@@ -2022,6 +2046,9 @@ func (m Model) settingsDraftForInferenceStatus() config.EditableSettings {
 	settings.OllamaBaseURL = m.settingsFieldValue(settingsFieldOllamaBaseURL)
 	settings.OllamaAPIKey = m.settingsFieldValue(settingsFieldOllamaAPIKey)
 	settings.OllamaModel = m.settingsFieldValue(settingsFieldOllamaModel)
+	settings.LlamaBaseURL = m.settingsFieldValue(settingsFieldLlamaBaseURL)
+	settings.LlamaAPIKey = m.settingsFieldValue(settingsFieldLlamaAPIKey)
+	settings.LlamaModel = m.settingsFieldValue(settingsFieldLlamaModel)
 	settings.LCAgentPath = m.settingsFieldValue(settingsFieldLCAgentPath)
 	settings.LCAgentEnvFile = m.settingsFieldValue(settingsFieldLCAgentEnvFile)
 	settings.LCAgentRoutePreset = m.settingsFieldValue(settingsFieldLCAgentRoutePreset)
@@ -2614,6 +2641,8 @@ func settingsDrilldownGroupForField(drilldown settingsDrilldownID, fieldIndex in
 			return "Shared Z.ai Connection"
 		case settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel:
 			return "Shared Ollama Connection"
+		case settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel:
+			return "Shared LLaMA Connection"
 		}
 	case settingsDrilldownBossChat:
 		switch fieldIndex {
@@ -2635,6 +2664,8 @@ func settingsDrilldownGroupForField(drilldown settingsDrilldownID, fieldIndex in
 			return "Shared MLX Connection"
 		case settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel:
 			return "Shared Ollama Connection"
+		case settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel:
+			return "Shared LLaMA Connection"
 		case settingsFieldBossChatModel, settingsFieldBossUtilityModel:
 			return "Chat Models"
 		case settingsFieldBossChatOllamaThinking:
@@ -2646,7 +2677,7 @@ func settingsDrilldownGroupForField(drilldown settingsDrilldownID, fieldIndex in
 			return "Model Setup"
 		case settingsFieldLCAgentModel, settingsFieldLCAgentReasoning:
 			return "Main Model"
-		case settingsFieldOpenAIAPIKey, settingsFieldOpenRouterAPIKey, settingsFieldDeepSeekAPIKey, settingsFieldMoonshotAPIKey, settingsFieldXiaomiBaseURL, settingsFieldXiaomiAPIKey, settingsFieldZaiBaseURL, settingsFieldZaiAPIKey:
+		case settingsFieldOpenAIAPIKey, settingsFieldOpenRouterAPIKey, settingsFieldDeepSeekAPIKey, settingsFieldMoonshotAPIKey, settingsFieldXiaomiBaseURL, settingsFieldXiaomiAPIKey, settingsFieldZaiBaseURL, settingsFieldZaiAPIKey, settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel, settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel:
 			return "Provider Credentials"
 		case settingsFieldLCAgentUtilityProvider, settingsFieldLCAgentUtilityModel:
 			return "Utility Model"
@@ -2692,6 +2723,7 @@ func (m Model) renderProviderConnectionsStatus(width int) []string {
 	lines = append(lines, m.renderProviderConnectionLine("Z.ai GLM", settingsCloudConnectionState(settings, config.AIBackendZai), settingsProviderUsers(settings, config.AIBackendZai), width))
 	lines = append(lines, m.renderProviderConnectionLine("MLX", settingsLocalConnectionState(settings, config.AIBackendMLX), settingsProviderUsers(settings, config.AIBackendMLX), width))
 	lines = append(lines, m.renderProviderConnectionLine("Ollama", settingsLocalConnectionState(settings, config.AIBackendOllama), settingsProviderUsers(settings, config.AIBackendOllama), width))
+	lines = append(lines, m.renderProviderConnectionLine("llama.cpp", settingsLocalConnectionState(settings, config.AIBackendLlama), settingsProviderUsers(settings, config.AIBackendLlama), width))
 
 	provider := firstNonEmptyTrimmed(lcagentProviderForRoutePreset(settings.LCAgentRoutePreset), settings.LCAgentProvider, "openrouter")
 	label := "LCAgent " + settingsLCAgentProviderOptionLabel(provider)
@@ -2791,6 +2823,10 @@ func settingsLocalConnectionState(settings config.EditableSettings, backend conf
 		if strings.TrimSpace(settings.OllamaBaseURL) != "" || strings.TrimSpace(settings.OllamaModel) != "" {
 			return "configured"
 		}
+	case config.AIBackendLlama:
+		if strings.TrimSpace(settings.LlamaBaseURL) != "" || strings.TrimSpace(settings.LlamaModel) != "" {
+			return "configured"
+		}
 	}
 	return "optional"
 }
@@ -2819,6 +2855,12 @@ func settingsProviderUsers(settings config.EditableSettings, backend config.AIBa
 		users = append(users, "LCAgent")
 	}
 	if backend == config.AIBackendZai && settingsLCAgentCredentialFieldRelevant(settings, "zai") {
+		users = append(users, "LCAgent")
+	}
+	if backend == config.AIBackendOllama && settingsLCAgentCredentialFieldRelevant(settings, "ollama") {
+		users = append(users, "LCAgent")
+	}
+	if backend == config.AIBackendLlama && settingsLCAgentCredentialFieldRelevant(settings, "llama_cpp") {
 		users = append(users, "LCAgent")
 	}
 	return users
@@ -3046,6 +3088,16 @@ func lcagentCredentialSmokeCheck(settings config.EditableSettings) (string, lipg
 		}
 		return "optional", detailWarningStyle, "Ollama will use " + endpoint + " and auto-pick the first local /v1/models result."
 	}
+	if strings.EqualFold(provider, "llama_cpp") {
+		endpoint := config.NormalizeLlamaBaseURL(settings.LlamaBaseURL)
+		if model := strings.TrimSpace(settings.EmbeddedLCAgentModel); model != "" {
+			return "ready", footerPrimaryLabelStyle, "llama.cpp endpoint " + endpoint + " with LCAgent model " + model + "."
+		}
+		if model := strings.TrimSpace(settings.LlamaModel); model != "" {
+			return "ready", footerPrimaryLabelStyle, "llama.cpp endpoint " + endpoint + " with shared model " + model + "."
+		}
+		return "optional", detailWarningStyle, "llama.cpp will use " + endpoint + " and auto-pick the first /v1/models result."
+	}
 	keyName := lcagentProviderAPIKeyName(provider)
 	if keyName == "" {
 		return "unknown", detailWarningStyle, "Unknown LCAgent provider " + provider + "."
@@ -3091,6 +3143,8 @@ func lcagentProviderSavedAPIKey(settings config.EditableSettings, provider strin
 		return strings.TrimSpace(settings.ZaiAPIKey)
 	case "ollama":
 		return strings.TrimSpace(settings.OllamaAPIKey)
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		return strings.TrimSpace(settings.LlamaAPIKey)
 	default:
 		return ""
 	}
@@ -3112,6 +3166,8 @@ func lcagentProviderSavedKeyLabel(provider string) string {
 		return "Z.ai API key"
 	case "ollama":
 		return "Ollama API key"
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		return "llama.cpp API key"
 	default:
 		return "Provider key"
 	}
@@ -3165,6 +3221,8 @@ func lcagentProviderAPIKeyName(provider string) string {
 		return "ZAI_API_KEY"
 	case "ollama":
 		return "OLLAMA_API_KEY"
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		return "LLAMA_API_KEY"
 	default:
 		return ""
 	}
@@ -3184,6 +3242,8 @@ func lcagentDefaultModelForProvider(provider string) string {
 		return config.DefaultZaiModel
 	case "ollama":
 		return "first local Ollama model"
+	case "llama", "llama-cpp", "llamacpp", "llama_cpp":
+		return "first llama.cpp model"
 	default:
 		return "deepseek/deepseek-v4-pro"
 	}
@@ -3203,7 +3263,7 @@ func lcagentDefaultUtilityModelForProvider(provider string) string {
 }
 
 func settingsLCAgentMainProvider(settings config.EditableSettings) string {
-	return firstNonEmptyTrimmed(lcagentProviderForRoutePreset(settings.LCAgentRoutePreset), settings.LCAgentProvider, "openrouter")
+	return settingsLCAgentCanonicalProvider(firstNonEmptyTrimmed(lcagentProviderForRoutePreset(settings.LCAgentRoutePreset), settings.LCAgentProvider, "openrouter"))
 }
 
 func settingsLCAgentMainModel(settings config.EditableSettings) string {
@@ -3214,6 +3274,9 @@ func settingsLCAgentMainModel(settings config.EditableSettings) string {
 	}
 	if strings.EqualFold(settingsLCAgentMainProvider(settings), "ollama") {
 		return firstNonEmptyTrimmed(strings.TrimSpace(settings.OllamaModel), "first local Ollama model")
+	}
+	if strings.EqualFold(settingsLCAgentMainProvider(settings), "llama_cpp") {
+		return firstNonEmptyTrimmed(strings.TrimSpace(settings.LlamaModel), "first llama.cpp model")
 	}
 	return firstNonEmptyTrimmed(lcagentModelForRoutePreset(settings.LCAgentRoutePreset), lcagentDefaultModelForProvider(settingsLCAgentMainProvider(settings)))
 }
@@ -3247,6 +3310,8 @@ func settingsLCAgentUtilityProviderValue(raw string) string {
 		return "main"
 	case "off", "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "zai", "ollama":
 		return normalized
+	case "llama", "llama-cpp", "llamacpp":
+		return "llama_cpp"
 	default:
 		return normalized
 	}
@@ -3280,6 +3345,8 @@ func settingsLCAgentVisionProviderValue(raw string) string {
 		return "off"
 	case "main", "same", "same-as-main":
 		return "main"
+	case "llama", "llama-cpp", "llamacpp":
+		return "llama_cpp"
 	default:
 		return normalized
 	}
@@ -3292,6 +3359,16 @@ func settingsLCAgentMainVisionVerified(settings config.EditableSettings) bool {
 		model != "" &&
 		strings.EqualFold(strings.TrimSpace(settings.LCAgentMainVisionProvider), provider) &&
 		strings.EqualFold(strings.TrimSpace(settings.LCAgentMainVisionModel), model)
+}
+
+func settingsLCAgentCanonicalProvider(raw string) string {
+	value := normalizeSettingsChoice(raw)
+	switch value {
+	case "llama", "llama-cpp", "llamacpp":
+		return "llama_cpp"
+	default:
+		return value
+	}
 }
 
 func settingsLCAgentVisionRoute(settings config.EditableSettings) (string, string) {
@@ -3478,10 +3555,10 @@ func (m Model) renderSettingsGettingStartedFocusedEditor(width, labelWidth, inpu
 	if m.settingsSelected == settingsFieldOpenAIAPIKey {
 		label = "Paste key"
 	}
-	if m.settingsSelected == settingsFieldMLXBaseURL || m.settingsSelected == settingsFieldOllamaBaseURL {
+	if m.settingsSelected == settingsFieldMLXBaseURL || m.settingsSelected == settingsFieldOllamaBaseURL || m.settingsSelected == settingsFieldLlamaBaseURL {
 		label = "Endpoint"
 	}
-	if m.settingsSelected == settingsFieldMLXModel || m.settingsSelected == settingsFieldOllamaModel {
+	if m.settingsSelected == settingsFieldMLXModel || m.settingsSelected == settingsFieldOllamaModel || m.settingsSelected == settingsFieldLlamaModel {
 		label = "Model"
 	}
 	if m.settingsSelected == settingsFieldIncludePaths {
@@ -3755,6 +3832,8 @@ func (m Model) renderSettingsGettingStartedNextAction(width int) string {
 		action = "Next: adjust MLX only if your local endpoint or model is not the default, then save."
 	case settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel:
 		action = "Next: adjust Ollama only if your local endpoint or model is not the default, then save."
+	case settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel:
+		action = "Next: adjust LLaMA Server only if your local endpoint or model is not the default, then save."
 	case settingsFieldIncludePaths:
 		action = "Next: enter comma-separated project roots, or leave the default and save."
 	}
@@ -4019,6 +4098,28 @@ func newSettingsFields(settings config.EditableSettings) []settingsField {
 			"Ollama model",
 			"Optional exact model ID for the Ollama backend. Leave blank to auto-use the first model returned by /v1/models.",
 			settings.OllamaModel,
+			512,
+			settingsSectionAI,
+		),
+		newSettingsField(
+			"LLaMA base URL",
+			"Used when Project reports, Chat, or LCAgent uses llama.cpp. Leave blank to use the default local OpenAI-compatible URL: http://127.0.0.1:9931/v1",
+			settings.LlamaBaseURL,
+			512,
+			settingsSectionAI,
+		),
+		newSensitiveSettingsFieldWithPlaceholder(
+			"LLaMA API key",
+			"Optional API key for the llama.cpp OpenAI-compatible endpoint. Leave blank to use the default value: llama",
+			settings.LlamaAPIKey,
+			512,
+			"Leave blank for llama",
+			settingsSectionAI,
+		),
+		newSettingsField(
+			"LLaMA model",
+			"Optional exact model ID for the llama.cpp backend. Leave blank to auto-use the first model returned by /v1/models.",
+			settings.LlamaModel,
 			512,
 			settingsSectionAI,
 		),
@@ -4609,6 +4710,8 @@ func (m Model) settingsFieldHint(index int) string {
 			return "Chat will use the MLX OpenAI-compatible endpoint and model fields below."
 		case config.AIBackendOllama:
 			return "Chat will use the Ollama OpenAI-compatible endpoint and model fields below."
+		case config.AIBackendLlama:
+			return "Chat will use the llama.cpp OpenAI-compatible endpoint and model fields below."
 		case config.AIBackendDisabled:
 			return "Chat will stay offline, while project analysis keeps using its own configured backend."
 		case config.AIBackendUnset:
@@ -4653,6 +4756,18 @@ func (m Model) settingsFieldHint(index int) string {
 	case settingsFieldOllamaModel:
 		if model := strings.TrimSpace(field.input.Value()); model != "" {
 			return "Ollama will prefer model " + model + ". Leave blank to auto-use the first /v1/models result."
+		}
+		return field.hint
+	case settingsFieldLlamaBaseURL:
+		return field.hint
+	case settingsFieldLlamaAPIKey:
+		if hint, ok := m.settingsAPIKeyStateHint(index, "Used for the LLaMA Server backend.", ". Leave blank to use llama."); ok {
+			return hint
+		}
+		return field.hint
+	case settingsFieldLlamaModel:
+		if model := strings.TrimSpace(field.input.Value()); model != "" {
+			return "LLaMA Server will prefer model " + model + ". Leave blank to auto-use the first /v1/models result."
 		}
 		return field.hint
 	case settingsFieldLCAgentPath:
@@ -4702,6 +4817,8 @@ func (m Model) settingsFieldHint(index int) string {
 			return "The Main Model will call Xiaomi directly and use MiMo model IDs."
 		case "ollama":
 			return "The Main Model will call the shared local Ollama OpenAI-compatible endpoint."
+		case "llama_cpp":
+			return "The Main Model will call the shared local llama.cpp OpenAI-compatible endpoint."
 		case "openai":
 			return "The Main Model will call the OpenAI Responses API directly."
 		default:
@@ -4739,6 +4856,8 @@ func (m Model) settingsFieldHint(index int) string {
 			return "The Utility Model will use direct Xiaomi MiMo."
 		case "ollama":
 			return "The Utility Model will use local Ollama. Pick a model here unless Same as Main already uses an Ollama model."
+		case "llama_cpp":
+			return "The Utility Model will use local llama.cpp. Pick a model here unless Same as Main already uses a llama.cpp model."
 		default:
 			return field.hint
 		}
@@ -4771,6 +4890,8 @@ func (m Model) settingsFieldHint(index int) string {
 			return "analyze_image will use direct Xiaomi MiMo. Pick a model that supports image input; press v to check the selected route."
 		case "ollama":
 			return "analyze_image will use local Ollama. Pick a vision-capable model; press v to check the selected route."
+		case "llama_cpp":
+			return "analyze_image will use local llama.cpp. Pick a model with image input enabled; press v to check the selected route."
 		default:
 			return field.hint
 		}

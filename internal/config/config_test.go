@@ -793,7 +793,7 @@ func TestParseRejectsInvalidSnapshotLimit(t *testing.T) {
 func TestParseEditableSettings(t *testing.T) {
 	useTempHome(t)
 
-	settings, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "sk-openrouter", "sk-deepseek", "sk-moonshot", "https://token-plan-sgp.xiaomimimo.com/v1", "sk-xiaomi", "mimo-v2.5-pro", "gpt-5.5", "gpt-5.4-mini", "true", "", "", "", "", "", "", "~/dev/repos,/tmp/other", "/tmp/skip", "quickgame_*,secret-demo", "medical,visa", "auto", "yolo", "observe", "headed", "promote", "project", "true", "false", "free", "~/bin/lcagent", "~/dev/repos/ChatNext3/.env.server.development", "quality", "deepseek", "medium", "true", "generous", "large", "10m", "openrouter", "deepseek/deepseek-v4-flash", "openai", "gpt-5.5", "off", "", "", "", "10m", "2h", "45s", "false", "true", "0.0.0.0:8787")
+	settings, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "sk-openrouter", "sk-deepseek", "sk-moonshot", "https://token-plan-sgp.xiaomimimo.com/v1", "sk-xiaomi", "mimo-v2.5-pro", "gpt-5.5", "gpt-5.4-mini", "true", "", "", "", "", "", "", "http://127.0.0.1:9931/v1", "llama-key", "my-llama-model", "~/dev/repos,/tmp/other", "/tmp/skip", "quickgame_*,secret-demo", "medical,visa", "auto", "yolo", "observe", "headed", "promote", "project", "true", "false", "free", "~/bin/lcagent", "~/dev/repos/ChatNext3/.env.server.development", "quality", "deepseek", "medium", "true", "generous", "large", "10m", "openrouter", "deepseek/deepseek-v4-flash", "openai", "gpt-5.5", "off", "", "", "", "10m", "2h", "45s", "false", "true", "0.0.0.0:8787")
 	if err != nil {
 		t.Fatalf("ParseEditableSettings() error = %v", err)
 	}
@@ -829,6 +829,15 @@ func TestParseEditableSettings(t *testing.T) {
 	}
 	if got, want := settings.XiaomiModel, "mimo-v2.5-pro"; got != want {
 		t.Fatalf("xiaomi model = %q, want %q", got, want)
+	}
+	if got, want := settings.LlamaBaseURL, "http://127.0.0.1:9931/v1"; got != want {
+		t.Fatalf("llama base url = %q, want %q", got, want)
+	}
+	if got, want := settings.LlamaAPIKey, "llama-key"; got != want {
+		t.Fatalf("llama api key = %q, want %q", got, want)
+	}
+	if got, want := settings.LlamaModel, "my-llama-model"; got != want {
+		t.Fatalf("llama model = %q, want %q", got, want)
 	}
 	if got, want := settings.BossChatBackend, AIBackendOpenAIAPI; got != want {
 		t.Fatalf("boss chat backend = %q, want %q", got, want)
@@ -970,6 +979,22 @@ func TestParseAcceptsOllamaLCAgentProviders(t *testing.T) {
 	}
 	if visionProvider != "ollama" {
 		t.Fatalf("parseLCAgentVisionProvider() = %q, want ollama", visionProvider)
+	}
+}
+
+func TestParseAcceptsLlamaCppLCAgentProviders(t *testing.T) {
+	provider, err := parseLCAgentProvider("llama_cpp")
+	if err != nil || provider != "llama_cpp" {
+		t.Fatalf("parseLCAgentProvider(llama_cpp) = %q, %v", provider, err)
+	}
+	if got, err := parseLCAgentProvider("llama"); err != nil || got != "llama_cpp" {
+		t.Fatalf("parseLCAgentProvider(llama) = %q, %v", got, err)
+	}
+	if got, err := parseLCAgentUtilityProvider("llama_cpp"); err != nil || got != "llama_cpp" {
+		t.Fatalf("parseLCAgentUtilityProvider(llama_cpp) = %q, %v", got, err)
+	}
+	if got, err := parseLCAgentVisionProvider("llama_cpp"); err != nil || got != "llama_cpp" {
+		t.Fatalf("parseLCAgentVisionProvider(llama_cpp) = %q, %v", got, err)
 	}
 }
 
@@ -1141,7 +1166,7 @@ func TestSaveEditableSettingsPersistsLCAgentMainVisionStamp(t *testing.T) {
 func TestParseEditableSettingsRejectsInvalidThresholds(t *testing.T) {
 	useTempHome(t)
 
-	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "10m", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
+	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "10m", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
 		t.Fatalf("expected validation error")
 	}
 }
@@ -1149,7 +1174,7 @@ func TestParseEditableSettingsRejectsInvalidThresholds(t *testing.T) {
 func TestParseEditableSettingsRejectsInvalidCodexPreset(t *testing.T) {
 	useTempHome(t)
 
-	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "turbo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
+	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "turbo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
 		t.Fatalf("expected codex preset validation error")
 	}
 }
@@ -1157,7 +1182,7 @@ func TestParseEditableSettingsRejectsInvalidCodexPreset(t *testing.T) {
 func TestParseEditableSettingsRejectsInvalidClaudePermissionMode(t *testing.T) {
 	useTempHome(t)
 
-	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "reckless", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
+	if _, err := ParseEditableSettings(AIBackendOpenAIAPI, AIBackendOpenAIAPI, "sk-test-example", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "reckless", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress); err == nil {
 		t.Fatalf("expected Claude permission mode validation error")
 	}
 }
@@ -1165,7 +1190,7 @@ func TestParseEditableSettingsRejectsInvalidClaudePermissionMode(t *testing.T) {
 func TestParseEditableSettingsAllowsMissingOpenAIAPIKeyForNonAPIBackends(t *testing.T) {
 	useTempHome(t)
 
-	settings, err := ParseEditableSettings(AIBackendCodex, AIBackendUnset, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress)
+	settings, err := ParseEditableSettings(AIBackendCodex, AIBackendUnset, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/tmp/a", "", "", "", "auto", "yolo", "legacy", "headless", "manual", "task", "false", "false", "", "", "", "", "", "", "", "", "", "10m", "openrouter", "", "off", "", "off", "", "", "", "20m", "2h", "60s", "true", "false", DefaultMobileListenAddress)
 	if err != nil {
 		t.Fatalf("ParseEditableSettings() error = %v", err)
 	}

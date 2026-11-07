@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"lcroom/internal/config"
@@ -53,21 +54,24 @@ type OpenRouterConfig struct {
 }
 
 type Client struct {
-	apiKey             string
-	baseURL            string
-	model              string
-	defaultModel       string
-	maxTurns           int
-	httpClient         *http.Client
-	providerName       string
-	extraHeaders       map[string]string
-	authHeader         string
-	maxTokensField     string
-	reasoningStyle     string
-	omitTemperature    bool
-	temperature        *float64
-	providerOnly       []string
-	previousResponseID string
+	apiKey               string
+	baseURL              string
+	model                string
+	modelMu              sync.RWMutex
+	modelResolveMu       sync.Mutex
+	autoSelectFirstModel bool
+	defaultModel         string
+	maxTurns             int
+	httpClient           *http.Client
+	providerName         string
+	extraHeaders         map[string]string
+	authHeader           string
+	maxTokensField       string
+	reasoningStyle       string
+	omitTemperature      bool
+	temperature          *float64
+	providerOnly         []string
+	previousResponseID   string
 }
 
 type ToolDefinition struct {
@@ -319,16 +323,17 @@ func NewZaiClient(cfg OpenRouterConfig) (*Client, error) {
 
 func NewOllamaClient(cfg OpenRouterConfig) (*Client, error) {
 	return newChatCompletionsClient(cfg, chatProviderProfile{
-		Name:            "ollama",
-		APIKeyEnv:       "OLLAMA_API_KEY",
-		BaseURLEnv:      "OLLAMA_BASE_URL",
-		DefaultBaseURL:  DefaultOllamaBaseURL,
-		DefaultModel:    "",
-		MaxTokensField:  "max_completion_tokens",
-		ReasoningStyle:  "ollama",
-		ExtraHeaders:    map[string]string{},
-		APIKeyOptional:  true,
-		OmitTemperature: true,
+		Name:                 "ollama",
+		APIKeyEnv:            "OLLAMA_API_KEY",
+		BaseURLEnv:           "OLLAMA_BASE_URL",
+		DefaultBaseURL:       DefaultOllamaBaseURL,
+		DefaultModel:         "",
+		MaxTokensField:       "max_completion_tokens",
+		ReasoningStyle:       "ollama",
+		ExtraHeaders:         map[string]string{},
+		APIKeyOptional:       true,
+		OmitTemperature:      true,
+		AutoSelectFirstModel: true,
 	})
 }
 
@@ -349,18 +354,39 @@ func NewMLXClient(cfg OpenRouterConfig) (*Client, error) {
 	})
 }
 
+// NewLlamaClient connects the LCAgent tool loop to an OpenAI-compatible local
+// llama.cpp / llama serve endpoint.
+func NewLlamaClient(cfg OpenRouterConfig) (*Client, error) {
+	return newChatCompletionsClient(cfg, chatProviderProfile{
+		Name:                 "llama_cpp",
+		APIKeyEnv:            "LLAMA_API_KEY",
+		BaseURLEnv:           "LLAMA_BASE_URL",
+		DefaultBaseURL:       "http://127.0.0.1:9931/v1",
+		DefaultModel:         "",
+		MaxTokensField:       "max_completion_tokens",
+		ReasoningStyle:       "llama",
+		ExtraHeaders:         map[string]string{},
+		APIKeyOptional:       true,
+		OmitTemperature:      false,
+		AutoSelectFirstModel: true,
+		NormalizeBaseURL:     config.NormalizeLlamaBaseURL,
+	})
+}
+
 type chatProviderProfile struct {
-	Name            string
-	APIKeyEnv       string
-	BaseURLEnv      string
-	DefaultBaseURL  string
-	DefaultModel    string
-	AuthHeader      string
-	MaxTokensField  string
-	ReasoningStyle  string
-	ExtraHeaders    map[string]string
-	OmitTemperature bool
-	APIKeyOptional  bool
+	Name                 string
+	APIKeyEnv            string
+	BaseURLEnv           string
+	DefaultBaseURL       string
+	DefaultModel         string
+	AuthHeader           string
+	MaxTokensField       string
+	ReasoningStyle       string
+	ExtraHeaders         map[string]string
+	OmitTemperature      bool
+	APIKeyOptional       bool
+	AutoSelectFirstModel bool
+	NormalizeBaseURL     func(string) string
 }
 
 func newChatCompletionsClient(cfg OpenRouterConfig, profile chatProviderProfile) (*Client, error) {
@@ -383,6 +409,9 @@ func newChatCompletionsClient(cfg OpenRouterConfig, profile chatProviderProfile)
 	if baseURL == "" {
 		baseURL = profile.DefaultBaseURL
 	}
+	if profile.NormalizeBaseURL != nil {
+		baseURL = profile.NormalizeBaseURL(baseURL)
+	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = profile.DefaultModel
@@ -401,20 +430,21 @@ func newChatCompletionsClient(cfg OpenRouterConfig, profile chatProviderProfile)
 		httpClient = &http.Client{Timeout: timeout}
 	}
 	return &Client{
-		apiKey:          apiKey,
-		baseURL:         baseURL,
-		model:           model,
-		defaultModel:    profile.DefaultModel,
-		maxTurns:        maxTurns,
-		httpClient:      httpClient,
-		providerName:    profile.Name,
-		extraHeaders:    profile.ExtraHeaders,
-		authHeader:      normalizeAuthHeader(profile.AuthHeader),
-		maxTokensField:  firstNonEmpty(profile.MaxTokensField, "max_completion_tokens"),
-		reasoningStyle:  profile.ReasoningStyle,
-		omitTemperature: profile.OmitTemperature || cfg.OmitTemperature,
-		temperature:     cfg.Temperature,
-		providerOnly:    openRouterProviderOnly(profile.Name, cfg.ProviderOnly),
+		apiKey:               apiKey,
+		baseURL:              baseURL,
+		model:                model,
+		autoSelectFirstModel: profile.AutoSelectFirstModel,
+		defaultModel:         profile.DefaultModel,
+		maxTurns:             maxTurns,
+		httpClient:           httpClient,
+		providerName:         profile.Name,
+		extraHeaders:         profile.ExtraHeaders,
+		authHeader:           normalizeAuthHeader(profile.AuthHeader),
+		maxTokensField:       firstNonEmpty(profile.MaxTokensField, "max_completion_tokens"),
+		reasoningStyle:       profile.ReasoningStyle,
+		omitTemperature:      profile.OmitTemperature || cfg.OmitTemperature,
+		temperature:          cfg.Temperature,
+		providerOnly:         openRouterProviderOnly(profile.Name, cfg.ProviderOnly),
 	}, nil
 }
 
@@ -482,8 +512,8 @@ func (c *Client) CompleteImagesWithOptions(ctx context.Context, prompt string, i
 	if c == nil {
 		return Completion{}, fmt.Errorf("provider client is not configured")
 	}
-	if strings.TrimSpace(c.model) == "" {
-		return Completion{}, fmt.Errorf("%s model is required", c.providerLabel())
+	if err := c.resolveModel(ctx); err != nil {
+		return Completion{}, err
 	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -597,11 +627,14 @@ type modelListResponse struct {
 }
 
 func (c *Client) CompleteWithOptions(ctx context.Context, messages []Message, tools []ToolDefinition, opts CompletionOptions) (Completion, error) {
+	if c == nil {
+		return Completion{}, fmt.Errorf("provider client is not configured")
+	}
 	if c.reasoningStyle == "openai" {
 		return c.completeResponses(ctx, messages, tools, opts)
 	}
-	if strings.TrimSpace(c.model) == "" {
-		return Completion{}, fmt.Errorf("%s model is required", c.providerLabel())
+	if err := c.resolveModel(ctx); err != nil {
+		return Completion{}, err
 	}
 	requestMessages := messages
 	if c.shouldEnableAnthropicPromptCache() {
@@ -674,6 +707,9 @@ func (c *Client) CompleteWithOptions(ctx context.Context, messages []Message, to
 			return Completion{}, fmt.Errorf("%s does not support lcagent reasoning effort option", c.providerLabel())
 		}
 		body["reasoning_effort"] = "none"
+	case "llama":
+		// Reasoning effort is model-template-specific in llama.cpp. Leave it
+		// out so the template's configured default is used.
 	case "zai":
 		if opts.ReasoningMaxTokens > 0 {
 			return Completion{}, fmt.Errorf("%s does not support lcagent reasoning max_tokens option", c.providerLabel())
@@ -815,6 +851,8 @@ func (c *Client) completeVisionChat(ctx context.Context, prompt string, dataURLs
 			body["reasoning_effort"] = effort
 		case "ollama":
 			return Completion{}, fmt.Errorf("%s does not support lcagent reasoning effort option", c.providerLabel())
+		case "llama":
+			// Let the llama.cpp chat template choose its model-specific default.
 		default:
 			body["reasoning"] = map[string]any{"effort": effort}
 		}
@@ -1392,16 +1430,62 @@ func (c *Client) Model() string {
 	if c == nil {
 		return DefaultOpenRouterModel
 	}
-	if model := strings.TrimSpace(c.model); model != "" {
+	if model := c.configuredModel(); model != "" {
 		return model
 	}
 	if model := strings.TrimSpace(c.defaultModel); model != "" {
 		return model
 	}
-	if strings.EqualFold(strings.TrimSpace(c.providerName), "ollama") {
+	if c.autoSelectFirstModel {
 		return ""
 	}
 	return DefaultOpenRouterModel
+}
+
+func (c *Client) configuredModel() string {
+	if c == nil {
+		return ""
+	}
+	c.modelMu.RLock()
+	model := strings.TrimSpace(c.model)
+	c.modelMu.RUnlock()
+	return model
+}
+
+func (c *Client) resolveModel(ctx context.Context) error {
+	if c == nil {
+		return fmt.Errorf("provider client is not configured")
+	}
+	if c.configuredModel() != "" {
+		return nil
+	}
+	if !c.autoSelectFirstModel {
+		return fmt.Errorf("%s model is required", c.providerLabel())
+	}
+
+	c.modelResolveMu.Lock()
+	defer c.modelResolveMu.Unlock()
+	if c.configuredModel() != "" {
+		return nil
+	}
+
+	discoveryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	models, err := c.ListModels(discoveryCtx)
+	if err != nil {
+		return fmt.Errorf("%s model is required and /v1/models could not be read: %w", c.providerLabel(), err)
+	}
+	for _, item := range models {
+		if model := strings.TrimSpace(item.ID); model != "" {
+			c.modelMu.Lock()
+			if strings.TrimSpace(c.model) == "" {
+				c.model = model
+			}
+			c.modelMu.Unlock()
+			return nil
+		}
+	}
+	return fmt.Errorf("%s model is required and /v1/models returned no usable models", c.providerLabel())
 }
 
 func (c *Client) providerLabel() string {

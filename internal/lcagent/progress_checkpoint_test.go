@@ -85,7 +85,7 @@ func runHarnessTest(t *testing.T, provider, url string, steer <-chan string) (st
 }
 
 func TestHarnessCheckpointAndHandoffAcrossProviders(t *testing.T) {
-	for _, provider := range []string{"openai", "deepseek", "openrouter", "moonshot", "xiaomi", "ollama", "mlx"} {
+	for _, provider := range []string{"openai", "deepseek", "openrouter", "moonshot", "xiaomi", "ollama", "llama_cpp", "mlx"} {
 		t.Run(provider, func(t *testing.T) {
 			requests := 0
 			const handoff = "Please flip the document and tell me when it is ready. Only the front side has been acquired."

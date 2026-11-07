@@ -50,6 +50,8 @@ func localBackendModelFieldBackend(fieldIndex int) config.AIBackend {
 		return config.AIBackendMLX
 	case settingsFieldOllamaModel:
 		return config.AIBackendOllama
+	case settingsFieldLlamaModel:
+		return config.AIBackendLlama
 	default:
 		return config.AIBackendUnset
 	}
@@ -135,6 +137,8 @@ func (m Model) applyLocalBackendModelSelection(model string) (tea.Model, tea.Cmd
 			m.settingsFields[settingsFieldMLXModel].input.SetValue(strings.TrimSpace(model))
 		case config.AIBackendOllama:
 			m.settingsFields[settingsFieldOllamaModel].input.SetValue(strings.TrimSpace(model))
+		case config.AIBackendLlama:
+			m.settingsFields[settingsFieldLlamaModel].input.SetValue(strings.TrimSpace(model))
 		}
 	}
 	if strings.TrimSpace(model) == "" {
@@ -255,7 +259,7 @@ func (m Model) renderLocalBackendModelPickerRow(index int, models []string, sele
 }
 
 func isLocalBackendModelPickerBackend(backend config.AIBackend) bool {
-	return backend == config.AIBackendMLX || backend == config.AIBackendOllama
+	return backend == config.AIBackendMLX || backend == config.AIBackendOllama || backend == config.AIBackendLlama
 }
 
 func localBackendPickerModels(models []string) []string {

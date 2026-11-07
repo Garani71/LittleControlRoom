@@ -688,6 +688,8 @@ func (m Model) setupConfigFieldIndexes() []int {
 			return []int{settingsFieldMLXBaseURL, settingsFieldMLXAPIKey, settingsFieldMLXModel}
 		case config.AIBackendOllama:
 			return []int{settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel}
+		case config.AIBackendLlama:
+			return []int{settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel}
 		default:
 			return nil
 		}
@@ -709,6 +711,8 @@ func (m Model) setupConfigFieldIndexes() []int {
 		return []int{settingsFieldMLXBaseURL, settingsFieldMLXAPIKey, settingsFieldMLXModel}
 	case config.AIBackendOllama:
 		return []int{settingsFieldOllamaBaseURL, settingsFieldOllamaAPIKey, settingsFieldOllamaModel}
+	case config.AIBackendLlama:
+		return []int{settingsFieldLlamaBaseURL, settingsFieldLlamaAPIKey, settingsFieldLlamaModel}
 	default:
 		return nil
 	}
@@ -1149,7 +1153,7 @@ func setupRepositoryScoutHasWorkerFallback(settings config.EditableSettings) boo
 
 func setupScoutBackendSupported(backend config.AIBackend) bool {
 	switch backend {
-	case config.AIBackendOpenAIAPI, config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendOpenAIAPI, config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		return true
 	default:
 		return false
@@ -1403,6 +1407,9 @@ func (m Model) renderSetupHint(width int) string {
 	if m.setupSelectedBackend() == config.AIBackendOllama {
 		hint = m.localBackendSetupHint(config.AIBackendOllama, selectedStatus)
 	}
+	if m.setupSelectedBackend() == config.AIBackendLlama {
+		hint = m.localBackendSetupHint(config.AIBackendLlama, selectedStatus)
+	}
 	if selectedStatus.LoginHint != "" && !selectedStatus.Ready {
 		hint = selectedStatus.LoginHint
 	}
@@ -1446,6 +1453,8 @@ func (m Model) renderBossChatSetupHint(width int) string {
 		hint = "Chat will use your MLX OpenAI-compatible endpoint. Press Enter to select and configure it, or m to pick a discovered model."
 	case config.AIBackendOllama:
 		hint = "Chat will use your Ollama OpenAI-compatible endpoint. Press Enter to select and configure it, or m to pick a discovered model."
+	case config.AIBackendLlama:
+		hint = "Chat will use your LLaMA Server OpenAI-compatible endpoint. Press Enter to select and configure it, or m to pick a discovered model."
 	}
 	return m.renderSetupChoiceHint(choice, hint, width)
 }

@@ -437,7 +437,7 @@ func runExecWithOptions(args []string, stdout io.Writer, opts execRunOptions) er
 	fs.StringVar(&outputRaw, "output", string(outputStreamJSON), "output: text, json, stream-json")
 	fs.StringVar(&scriptPath, "script", "", "scripted JSONL actions")
 	fs.StringVar(&routePresetRaw, "route-preset", defaultRoutePreset, "model setup: single-model, quality, mimo-2.5-pro-low, mimo-2.5-pro-high, mimo-2.5-pro-max, glm-5.1, or cheap-scout; legacy presets supply defaults; single-model follows main for all roles")
-	fs.StringVar(&provider, "provider", "scripted", "provider: scripted, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or mlx")
+	fs.StringVar(&provider, "provider", "scripted", "provider: scripted, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, llama_cpp, or mlx")
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&finalModel, "final-model", "", "optional model for no-tools final synthesis")
 	fs.StringVar(&approvalModeRaw, "approval-mode", approvalModeDeny, "interactive host mode for approvals and user-command requests: deny or ask")
@@ -449,10 +449,10 @@ func runExecWithOptions(args []string, stdout io.Writer, opts execRunOptions) er
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "optional provider reasoning effort, for example low")
 	fs.StringVar(&temperatureRaw, "temperature", "", "optional sampling temperature; defaults to 0.2 for chat-completions providers that send temperature; use omitted to suppress")
 	fs.StringVar(&providerOnlyRaw, "openrouter-provider-only", "", "comma-separated OpenRouter provider slugs allowed for this request, for example anthropic")
-	fs.StringVar(&utilityProviderRaw, "utility-provider", defaultUtilityProvider, "utility provider for oversized search refinement: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, or ollama")
+	fs.StringVar(&utilityProviderRaw, "utility-provider", defaultUtilityProvider, "utility provider for oversized search refinement: main, off, openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or llama_cpp")
 	fs.StringVar(&utilityModel, "utility-model", defaultUtilityModel, "utility model for oversized search refinement; blank with provider main uses the main model")
 	fs.StringVar(&utilityReasoning, "utility-reasoning-effort", "", "optional reasoning effort for the utility model")
-	fs.StringVar(&visionProviderRaw, "vision-provider", defaultVisionProvider, "image input and QA provider: auto (native first), off, main (direct inspection), openrouter, openai, deepseek, moonshot, xiaomi, zai, or ollama")
+	fs.StringVar(&visionProviderRaw, "vision-provider", defaultVisionProvider, "image input and QA provider: auto (native first), off, main (direct inspection), openrouter, openai, deepseek, moonshot, xiaomi, zai, ollama, or llama_cpp")
 	fs.StringVar(&visionModel, "vision-model", defaultVisionModel, "optional vision model; blank with provider main uses the main model")
 	fs.StringVar(&visionReasoning, "vision-reasoning-effort", "", "optional reasoning effort for the vision model")
 	fs.StringVar(&toolProfileRaw, "tool-profile", string(tools.FileProfileBalanced), "file tool budget profile: balanced or generous")
@@ -649,6 +649,12 @@ func runExecWithOptions(args []string, stdout io.Writer, opts execRunOptions) er
 			model = modeladapter.DefaultZaiModel
 		case "ollama":
 			resolved, err := resolveOllamaModel(runCtx, envFile, requestTimeout)
+			if err != nil {
+				return err
+			}
+			model = resolved
+		case "llama", "llama_cpp":
+			resolved, err := resolveLlamaModel(runCtx, envFile, requestTimeout)
 			if err != nil {
 				return err
 			}
@@ -926,7 +932,7 @@ func runExecWithOptions(args []string, stdout io.Writer, opts execRunOptions) er
 			return err
 		}
 		runErr = runner.Run(runCtx, actions)
-	case "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "zai", "ollama", "mlx":
+	case "openrouter", "openai", "deepseek", "moonshot", "xiaomi", "zai", "ollama", "llama", "llama_cpp", "mlx":
 		providerCfg := modeladapter.OpenRouterConfig{
 			Model:           model,
 			FinalModel:      finalModel,
@@ -1687,6 +1693,8 @@ func newChatProviderClient(provider string, cfg modeladapter.OpenRouterConfig) (
 		return modeladapter.NewOllamaClient(cfg)
 	case "mlx":
 		return modeladapter.NewMLXClient(cfg)
+	case "llama", "llama_cpp":
+		return modeladapter.NewLlamaClient(cfg)
 	default:
 		return modeladapter.NewOpenRouterClient(cfg)
 	}
@@ -1718,6 +1726,32 @@ func resolveOllamaModel(ctx context.Context, envFile string, timeout time.Durati
 	return "", fmt.Errorf("ollama model is required and /v1/models returned no usable models")
 }
 
+func resolveLlamaModel(ctx context.Context, envFile string, timeout time.Duration) (string, error) {
+	requestTimeout := timeout
+	if requestTimeout <= 0 || requestTimeout > 30*time.Second {
+		requestTimeout = 15 * time.Second
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	client, err := modeladapter.NewLlamaClient(modeladapter.OpenRouterConfig{
+		EnvFile:        envFile,
+		RequestTimeout: requestTimeout,
+	})
+	if err != nil {
+		return "", err
+	}
+	models, err := client.ListModels(checkCtx)
+	if err != nil {
+		return "", fmt.Errorf("llama.cpp model is required and /v1/models could not be read: %w", err)
+	}
+	for _, item := range models {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("llama.cpp model is required and /v1/models returned no usable models")
+}
+
 func openRouterFinalClient(provider string, cfg modeladapter.OpenRouterConfig, client *modeladapter.Client) (*modeladapter.Client, error) {
 	finalModel := openRouterFinalModel(provider, cfg)
 	if finalModel == "" || finalModel == client.Model() {
@@ -1746,6 +1780,9 @@ func openRouterFinalModel(provider string, cfg modeladapter.OpenRouterConfig) st
 	}
 	if strings.EqualFold(strings.TrimSpace(provider), "ollama") {
 		return strings.TrimSpace(os.Getenv("OLLAMA_FINAL_MODEL"))
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "llama_cpp") || strings.EqualFold(strings.TrimSpace(provider), "llama") {
+		return strings.TrimSpace(os.Getenv("LLAMA_FINAL_MODEL"))
 	}
 	return strings.TrimSpace(os.Getenv("OPENROUTER_FINAL_MODEL"))
 }
@@ -2302,7 +2339,7 @@ func openRouterReasoningEffortForProvider(provider, model, reasoningEffort strin
 			return ""
 		}
 		return reasoningEffort
-	case "ollama":
+	case "ollama", "llama", "llama_cpp":
 		return ""
 	default:
 		return reasoningEffort

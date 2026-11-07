@@ -180,7 +180,7 @@ func (a *Assistant) Label() string {
 			return "Chat needs an OpenAI API key"
 		case config.AIBackendOpenRouter, config.AIBackendDeepSeek, config.AIBackendMoonshot, config.AIBackendXiaomi, config.AIBackendZai:
 			return "Chat needs a " + a.backend.Label() + " API key"
-		case config.AIBackendMLX, config.AIBackendOllama:
+		case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 			return "Chat needs " + a.backend.Label()
 		case config.AIBackendUnset:
 			return "Chat needs a backend"

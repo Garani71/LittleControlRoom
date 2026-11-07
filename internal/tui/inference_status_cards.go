@@ -68,7 +68,7 @@ func bossChatRelationshipSummary(settings config.EditableSettings) string {
 			return "Both use " + settings.BossChatBackend.Label() + "."
 		}
 		return "Chat uses " + settings.BossChatBackend.Label() + "; project reports stay separate."
-	case config.AIBackendMLX, config.AIBackendOllama:
+	case config.AIBackendMLX, config.AIBackendOllama, config.AIBackendLlama:
 		if settings.AIBackend == settings.BossChatBackend {
 			return "Both use " + settings.BossChatBackend.Label() + "."
 		}
@@ -156,7 +156,7 @@ func (m Model) bossChatStatusCard(settings config.EditableSettings) inferenceSta
 			detail = "Uses the shared " + backend.Label() + " API connection; project reports stay separate."
 		}
 	}
-	if backend == config.AIBackendMLX || backend == config.AIBackendOllama {
+	if backend == config.AIBackendMLX || backend == config.AIBackendOllama || backend == config.AIBackendLlama {
 		if settings.AIBackend == backend {
 			detail = "Uses the same " + backend.Label() + " endpoint/model as project reports."
 		} else if strings.TrimSpace(detail) == "" || strings.HasPrefix(detail, "Selected.") {

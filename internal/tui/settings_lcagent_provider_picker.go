@@ -52,6 +52,12 @@ func settingsLCAgentProviderOptions() []settingsLCAgentProviderOption {
 			Summary:     "Use a local Ollama OpenAI-compatible endpoint for LCAgent.",
 			Description: "Uses the shared Ollama base URL, optional API key, and preferred local model. Leave the model on Auto to use the saved Ollama model or the first local /v1/models result.",
 		},
+		{
+			Value:       "llama_cpp",
+			Label:       "llama.cpp",
+			Summary:     "Use a local llama.cpp server for LCAgent.",
+			Description: "Uses the shared llama.cpp base URL, optional API key, and preferred model. Leave the model on Auto to use the saved model or the first /v1/models result.",
+		},
 	}
 }
 
@@ -110,6 +116,12 @@ func settingsLCAgentUtilityProviderOptions() []settingsLCAgentProviderOption {
 			Label:       "Ollama",
 			Summary:     "Use local Ollama for utility work.",
 			Description: "Uses the shared Ollama endpoint. Leave Utility Model blank to use the Main Model when Utility Provider is Same as Main, or pick a local model here.",
+		},
+		{
+			Value:       "llama_cpp",
+			Label:       "llama.cpp",
+			Summary:     "Use local llama.cpp for utility work.",
+			Description: "Uses the shared llama.cpp endpoint. Leave Utility Model blank to use the Main Model when Utility Provider is Same as Main, or pick a local model here.",
 		},
 	}
 }
@@ -175,6 +187,12 @@ func settingsLCAgentVisionProviderOptions() []settingsLCAgentProviderOption {
 			Label:       "Ollama",
 			Summary:     "Use local Ollama for image analysis.",
 			Description: "Uses the shared Ollama endpoint. Choose an Ollama vision-capable model and run the image-input check before relying on it.",
+		},
+		{
+			Value:       "llama_cpp",
+			Label:       "llama.cpp",
+			Summary:     "Use local llama.cpp for image analysis.",
+			Description: "Uses the shared llama.cpp endpoint. Choose a model with image input enabled and run the image-input check before relying on it.",
 		},
 	}
 }
@@ -364,7 +382,7 @@ func settingsLCAgentProviderOptionLabel(raw string) string {
 }
 
 func settingsLCAgentProviderOptionValueForField(fieldIndex int, raw string) string {
-	normalized := normalizeSettingsChoice(raw)
+	normalized := settingsLCAgentCanonicalProvider(raw)
 	if fieldIndex == settingsFieldLCAgentUtilityProvider {
 		switch normalized {
 		case "", "main", "same", "same-as-main":

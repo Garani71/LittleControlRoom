@@ -197,7 +197,8 @@ func (s *codexLCAgentProviderSetupState) missingRequiredCredentialField() (int, 
 	if s == nil {
 		return 0, false
 	}
-	if strings.EqualFold(strings.TrimSpace(s.Provider), "ollama") {
+	switch strings.ToLower(strings.TrimSpace(s.Provider)) {
+	case "ollama", "llama", "llama-cpp", "llamacpp", "llama_cpp":
 		return 0, false
 	}
 	credentialField := settingsLCAgentCredentialFieldForProvider(s.Provider)
