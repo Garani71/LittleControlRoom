@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,8 @@ type openCodeSession struct {
 	cmd      *exec.Cmd
 	http     *http.Client
 	baseURL  string
+	apiV2    bool
+	password string
 	agent    string
 	cancel   context.CancelFunc
 	exitCh   chan struct{}
@@ -99,9 +103,12 @@ type openCodeSession struct {
 }
 
 type openCodeSessionEnvelope struct {
-	ID        string              `json:"id"`
-	Directory string              `json:"directory"`
-	Time      openCodeSessionTime `json:"time"`
+	ID        string `json:"id"`
+	Directory string `json:"directory"`
+	Location  struct {
+		Directory string `json:"directory"`
+	} `json:"location"`
+	Time openCodeSessionTime `json:"time"`
 }
 
 type openCodeSessionTime struct {
@@ -121,6 +128,40 @@ type openCodeStatus struct {
 type openCodeMessage struct {
 	Info  openCodeMessageInfo `json:"info"`
 	Parts []json.RawMessage   `json:"parts"`
+}
+
+type openCodeV2Message struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionID"`
+	Type      string `json:"type"`
+	Agent     string `json:"agent"`
+	Model     struct {
+		ID         string `json:"id"`
+		ModelID    string `json:"modelID"`
+		ProviderID string `json:"providerID"`
+	} `json:"model"`
+	Time struct {
+		Created   int64 `json:"created"`
+		Completed int64 `json:"completed"`
+	} `json:"time"`
+	Tokens *struct {
+		Total     int64 `json:"total"`
+		Input     int64 `json:"input"`
+		Output    int64 `json:"output"`
+		Reasoning int64 `json:"reasoning"`
+		Cache     struct {
+			Read  int64 `json:"read"`
+			Write int64 `json:"write"`
+		} `json:"cache"`
+	} `json:"tokens"`
+	Path struct {
+		CWD  string `json:"cwd"`
+		Root string `json:"root"`
+	} `json:"path"`
+	Content []json.RawMessage     `json:"content"`
+	Text    string                `json:"text"`
+	Files   []json.RawMessage     `json:"files"`
+	Error   *openCodeMessageError `json:"error,omitempty"`
 }
 
 type openCodeMessageInfo struct {
@@ -173,6 +214,10 @@ type openCodePartHeader struct {
 type openCodeEvent struct {
 	Type       string          `json:"type"`
 	Properties json.RawMessage `json:"properties"`
+	Data       json.RawMessage `json:"data"`
+	Location   struct {
+		Directory string `json:"directory"`
+	} `json:"location"`
 }
 
 type openCodeEventMessageUpdated struct {
@@ -207,6 +252,11 @@ type openCodeProviderEnvelope struct {
 	Models map[string]openCodeProviderModel `json:"models"`
 }
 
+type openCodeV2Provider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type openCodeProviderModel struct {
 	ID          string `json:"id"`
 	ProviderID  string `json:"providerID"`
@@ -220,10 +270,8 @@ type openCodeProviderModel struct {
 		Reasoning  bool `json:"reasoning"`
 		Attachment bool `json:"attachment"`
 	} `json:"capabilities"`
-	Options  map[string]any `json:"options"`
-	Variants map[string]struct {
-		ReasoningEffort string `json:"reasoningEffort"`
-	} `json:"variants"`
+	Options  map[string]any  `json:"options"`
+	Variants json.RawMessage `json:"variants"`
 }
 
 type openCodeAgents []struct {
@@ -281,6 +329,25 @@ type openCodeQuestionRequest struct {
 
 type openCodeQuestionReply struct {
 	Answers [][]string `json:"answers"`
+}
+
+type openCodeV2Form struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionID"`
+	Status    string `json:"status"`
+	Questions []struct {
+		ID       string `json:"id"`
+		Header   string `json:"header"`
+		Title    string `json:"title"`
+		Question string `json:"question"`
+		Prompt   string `json:"prompt"`
+		Custom   bool   `json:"custom"`
+		Multiple bool   `json:"multiple"`
+		Options  []struct {
+			Label       string `json:"label"`
+			Description string `json:"description"`
+		} `json:"options"`
+	} `json:"questions"`
 }
 
 func newOpenCodeHTTPClient() *http.Client {
@@ -506,13 +573,17 @@ func (s *openCodeSession) SubmitInput(input Submission) error {
 	s.mu.Unlock()
 	s.notify()
 
-	payload, err := buildOpenCodePromptRequest(input, agent, model, reasoning)
-	if err != nil {
-		s.appendSystemError(err)
-		return err
+	var err error
+	if s.apiV2 {
+		err = s.submitOpenCodeV2Prompt(sessionID, input, agent, model, reasoning)
+	} else {
+		var payload openCodePromptRequest
+		payload, err = buildOpenCodePromptRequest(input, agent, model, reasoning)
+		if err == nil {
+			err = s.postJSON(context.Background(), "/session/"+sessionID+"/prompt_async", payload, nil)
+		}
 	}
-
-	if err := s.postJSON(context.Background(), "/session/"+sessionID+"/prompt_async", payload, nil); err != nil {
+	if err != nil {
 		s.appendSystemError(err)
 		return err
 	}
@@ -536,6 +607,30 @@ func (s *openCodeSession) SubmitInput(input Submission) error {
 	requestManagedBrowserHideAfterSubmission(s.dataDir, s.managedBrowserSessionKey, s.playwrightPolicy)
 	s.notify()
 	return nil
+}
+
+func (s *openCodeSession) submitOpenCodeV2Prompt(sessionID string, input Submission, agent, model, reasoning string) error {
+	if providerID, modelID := splitOpenCodeModelKey(model); providerID != "" && modelID != "" {
+		if err := s.postJSON(context.Background(), "/session/"+sessionID+"/model", openCodeV2ModelRequest{
+			Model: openCodeV2ModelSelection{
+				ID:         modelID,
+				ProviderID: providerID,
+				Variant:    strings.TrimSpace(reasoning),
+			},
+		}, nil); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(agent) != "" {
+		if err := s.postJSON(context.Background(), "/session/"+sessionID+"/agent", openCodeV2AgentRequest{Agent: strings.TrimSpace(agent)}, nil); err != nil {
+			return err
+		}
+	}
+	payload, err := buildOpenCodeV2PromptRequest(input)
+	if err != nil {
+		return err
+	}
+	return s.postJSON(context.Background(), "/session/"+sessionID+"/prompt", payload, nil)
 }
 
 func (s *openCodeSession) ShowStatus() error {
@@ -713,12 +808,33 @@ func (s *openCodeSession) RespondToolInput(answers map[string][]string) error {
 	for _, question := range request.Questions {
 		ordered = append(ordered, normalizeAnswerValues(answers[question.ID]))
 	}
-	if err := s.postJSON(context.Background(), "/question/"+request.ID+"/reply", openCodeQuestionReply{Answers: ordered}, nil); err != nil {
+	var err error
+	if s.apiV2 {
+		mapped := make(map[string]any, len(request.Questions))
+		for _, question := range request.Questions {
+			values := normalizeAnswerValues(answers[question.ID])
+			if question.MultiSelect {
+				mapped[question.ID] = values
+			} else if len(values) > 0 {
+				mapped[question.ID] = values[0]
+			} else {
+				mapped[question.ID] = ""
+			}
+		}
+		err = s.postJSON(context.Background(), "/session/"+s.sessionID+"/form/"+request.ID+"/reply", openCodeV2FormReply{Answer: mapped}, nil)
+	} else {
+		err = s.postJSON(context.Background(), "/question/"+request.ID+"/reply", openCodeQuestionReply{Answers: ordered}, nil)
+	}
+	if err != nil {
 		s.appendSystemError(err)
 		return err
 	}
 	_ = s.refreshPendingRequests(context.Background())
 	return nil
+}
+
+type openCodeV2FormReply struct {
+	Answer map[string]any `json:"answer"`
 }
 
 func (s *openCodeSession) RespondElicitation(decision ElicitationDecision, content json.RawMessage) error {
@@ -833,12 +949,17 @@ func (s *openCodeSession) start(parent context.Context, req LaunchRequest) error
 		xdgConfigHome = overlay
 	}
 
-	baseURL, cmd, exited, err := startOpenCodeServer(req, xdgConfigHome)
+	baseURL, password, v2Ready, cmd, exited, err := startOpenCodeServer(req, xdgConfigHome)
 	if err != nil {
 		return err
 	}
 	s.baseURL = baseURL
+	s.password = password
+	s.apiV2 = v2Ready
 	s.cmd = cmd
+	if err := s.detectOpenCodeAPIVersion(parent, v2Ready); err != nil {
+		return err
+	}
 
 	go s.waitForExit(exited)
 	if err := s.initializeSession(parent, req); err != nil {
@@ -867,8 +988,9 @@ func (s *openCodeSession) initializeSession(parent context.Context, req LaunchRe
 	if !req.ForceNew && sessionID != "" {
 		var existing openCodeSessionEnvelope
 		if err := s.getJSON(ctx, "/session/"+sessionID, &existing); err == nil && strings.TrimSpace(existing.ID) != "" {
-			if req.RequireResumeID && !sameCleanPath(existing.Directory, req.ProjectPath) {
-				return fmt.Errorf("%w: OpenCode session %s belongs to %s, not %s", ErrSessionChanged, sessionID, strings.TrimSpace(existing.Directory), strings.TrimSpace(req.ProjectPath))
+			directory := firstNonEmpty(strings.TrimSpace(existing.Directory), strings.TrimSpace(existing.Location.Directory))
+			if req.RequireResumeID && !sameCleanPath(directory, req.ProjectPath) {
+				return fmt.Errorf("%w: OpenCode session %s belongs to %s, not %s", ErrSessionChanged, sessionID, directory, strings.TrimSpace(req.ProjectPath))
 			}
 			resumed = true
 		} else {
@@ -888,6 +1010,9 @@ func (s *openCodeSession) initializeSession(parent context.Context, req LaunchRe
 			return err
 		}
 		sessionID = strings.TrimSpace(created.ID)
+		if directory := strings.TrimSpace(created.Location.Directory); s.apiV2 && directory != "" && !sameCleanPath(directory, req.ProjectPath) {
+			return fmt.Errorf("%w: created OpenCode session belongs to %s, not %s", ErrSessionChanged, directory, strings.TrimSpace(req.ProjectPath))
+		}
 		if sessionID == "" {
 			return fmt.Errorf("opencode session create returned no session id")
 		}
@@ -936,8 +1061,8 @@ func (s *openCodeSession) ensureFreshSession(ctx context.Context, sessionID stri
 	if sessionID == "" {
 		return fmt.Errorf("ensureFreshSession called with empty sessionID")
 	}
-	messages := []openCodeMessage{}
-	if err := s.getJSON(ctx, "/session/"+sessionID+"/message", &messages); err != nil {
+	messages, err := s.readSessionMessages(ctx, sessionID)
+	if err != nil {
 		return err
 	}
 	if len(messages) > 0 {
@@ -959,8 +1084,8 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 	ctx, cancel := context.WithTimeout(parent, openCodeRPCTimeout)
 	defer cancel()
 
-	var messages []openCodeMessage
-	if err := s.getJSON(ctx, "/session/"+sessionID+"/message", &messages); err != nil {
+	messages, err := s.readSessionMessages(ctx, sessionID)
+	if err != nil {
 		s.appendSystemError(err)
 		return err
 	}
@@ -983,7 +1108,7 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 	}
 	status := statuses[sessionID]
 	switch status.Type {
-	case "busy", "retry":
+	case "busy", "retry", "running":
 		s.setBusyLocked(external)
 		if s.activeTurnID == "" {
 			s.activeTurnID = sessionID
@@ -1016,6 +1141,136 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 	return nil
 }
 
+func (s *openCodeSession) readSessionMessages(ctx context.Context, sessionID string) ([]openCodeMessage, error) {
+	if !s.apiV2 {
+		var messages []openCodeMessage
+		if err := s.getJSON(ctx, "/session/"+sessionID+"/message", &messages); err != nil {
+			return nil, err
+		}
+		return messages, nil
+	}
+	path := "/session/" + url.PathEscape(sessionID) + "/message"
+	messages := make([]openCodeV2Message, 0, 100)
+	cursor := ""
+	for pageIndex := 0; pageIndex < 1000; pageIndex++ {
+		query := url.Values{"limit": {"100"}}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		} else {
+			query.Set("order", "asc")
+		}
+		pagePath := path + "?" + query.Encode()
+		requestPath := s.apiPath(pagePath)
+		page, next, err := s.getOpenCodeV2MessagePage(ctx, requestPath)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, page...)
+		if next == "" || next == cursor || len(page) == 0 {
+			break
+		}
+		cursor = next
+	}
+	return normalizeOpenCodeV2Messages(messages), nil
+}
+
+func (s *openCodeSession) getOpenCodeV2MessagePage(parent context.Context, requestPath string) ([]openCodeV2Message, string, error) {
+	ctx, cancel := context.WithTimeout(parent, openCodeRPCTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+requestPath, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	s.authorize(req)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return nil, "", fmt.Errorf("GET %s: %s: %s", requestPath, resp.Status, strings.TrimSpace(string(body)))
+	}
+	var envelope struct {
+		Data   json.RawMessage `json:"data"`
+		Cursor struct {
+			Next string `json:"next"`
+		} `json:"cursor"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return nil, "", err
+	}
+	data := envelope.Data
+	if len(data) == 0 {
+		return nil, "", errors.New("OpenCode v2 message page has no data")
+	}
+	var messages []openCodeV2Message
+	if err := json.Unmarshal(data, &messages); err != nil {
+		return nil, "", err
+	}
+	return messages, strings.TrimSpace(envelope.Cursor.Next), nil
+}
+
+func normalizeOpenCodeV2Messages(messages []openCodeV2Message) []openCodeMessage {
+	out := make([]openCodeMessage, 0, len(messages))
+	for _, message := range messages {
+		info := openCodeMessageInfo{
+			ID:         strings.TrimSpace(message.ID),
+			SessionID:  strings.TrimSpace(message.SessionID),
+			Role:       strings.TrimSpace(message.Type),
+			ProviderID: strings.TrimSpace(message.Model.ProviderID),
+			ModelID:    firstNonEmpty(strings.TrimSpace(message.Model.ModelID), strings.TrimSpace(message.Model.ID)),
+			Agent:      strings.TrimSpace(message.Agent),
+			Path:       message.Path,
+			Time:       message.Time,
+			Tokens:     message.Tokens,
+			Error:      message.Error,
+		}
+		parts := make([]json.RawMessage, 0, len(message.Content)+len(message.Files)+1)
+		if strings.EqualFold(strings.TrimSpace(message.Type), "user") {
+			if strings.TrimSpace(message.Text) != "" {
+				raw, _ := json.Marshal(map[string]string{"type": "text", "text": message.Text})
+				parts = append(parts, raw)
+			}
+			for _, file := range message.Files {
+				parts = append(parts, normalizeOpenCodeV2Part(file, message.SessionID, message.ID, len(parts)))
+			}
+		} else {
+			for _, part := range message.Content {
+				parts = append(parts, normalizeOpenCodeV2Part(part, message.SessionID, message.ID, len(parts)))
+			}
+		}
+		out = append(out, openCodeMessage{Info: info, Parts: parts})
+	}
+	return out
+}
+
+func normalizeOpenCodeV2Part(raw json.RawMessage, sessionID, messageID string, ordinal int) json.RawMessage {
+	var part map[string]json.RawMessage
+	if json.Unmarshal(raw, &part) != nil {
+		return raw
+	}
+	var partType, name, id string
+	_ = json.Unmarshal(part["type"], &partType)
+	_ = json.Unmarshal(part["name"], &name)
+	_ = json.Unmarshal(part["id"], &id)
+	if id == "" {
+		id = fmt.Sprintf("%s:%d", messageID, ordinal)
+	}
+	part["id"], _ = json.Marshal(id)
+	part["sessionID"], _ = json.Marshal(sessionID)
+	part["messageID"], _ = json.Marshal(messageID)
+	if strings.EqualFold(partType, "tool") && name != "" {
+		part["tool"], _ = json.Marshal(name)
+		delete(part, "name")
+	}
+	encoded, err := json.Marshal(part)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
 func (s *openCodeSession) loadDefaultAgent(ctx context.Context) error {
 	var agents openCodeAgents
 	if err := s.getJSON(ctx, "/agent", &agents); err != nil {
@@ -1038,6 +1293,9 @@ func (s *openCodeSession) loadDefaultAgent(ctx context.Context) error {
 }
 
 func (s *openCodeSession) refreshModelOptions(ctx context.Context) ([]ModelOption, error) {
+	if s.apiV2 {
+		return s.refreshModelOptionsV2(ctx)
+	}
 	var response openCodeProvidersResponse
 	if err := s.getJSON(ctx, "/config/providers", &response); err != nil {
 		return nil, err
@@ -1087,14 +1345,104 @@ func (s *openCodeSession) refreshModelOptions(ctx context.Context) ([]ModelOptio
 	return models, nil
 }
 
+func (s *openCodeSession) refreshModelOptionsV2(ctx context.Context) ([]ModelOption, error) {
+	directory := url.QueryEscape(strings.TrimSpace(s.projectPath))
+	var providers []openCodeV2Provider
+	providerErr := s.getJSON(ctx, "/provider?directory="+directory, &providers)
+	providerNames := make(map[string]string, len(providers))
+	if providerErr == nil {
+		for _, provider := range providers {
+			id := strings.TrimSpace(provider.ID)
+			if id != "" {
+				providerNames[id] = strings.TrimSpace(provider.Name)
+			}
+		}
+	}
+	var discovered []openCodeProviderModel
+	if err := s.getJSON(ctx, "/model?directory="+directory, &discovered); err != nil {
+		return nil, err
+	}
+	var defaults struct {
+		ProviderID string `json:"providerID"`
+		ModelID    string `json:"modelID"`
+		ID         string `json:"id"`
+		Model      struct {
+			ProviderID string `json:"providerID"`
+			ModelID    string `json:"modelID"`
+			ID         string `json:"id"`
+		} `json:"model"`
+	}
+	_ = s.getJSON(ctx, "/model/default?directory="+directory, &defaults)
+	defaultProvider := firstNonEmpty(strings.TrimSpace(defaults.ProviderID), strings.TrimSpace(defaults.Model.ProviderID))
+	defaultModel := firstNonEmpty(strings.TrimSpace(defaults.ModelID), strings.TrimSpace(defaults.ID), strings.TrimSpace(defaults.Model.ModelID), strings.TrimSpace(defaults.Model.ID))
+	models := make([]ModelOption, 0, len(discovered))
+	index := make(map[string]ModelOption, len(discovered))
+	for _, model := range discovered {
+		providerID := strings.TrimSpace(model.ProviderID)
+		modelID := strings.TrimSpace(model.ID)
+		if providerID == "" || modelID == "" || strings.EqualFold(strings.TrimSpace(model.Status), "deprecated") {
+			continue
+		}
+		key := qualifiedOpenCodeModelKey(providerID, modelID)
+		providerName := firstNonEmpty(providerNames[providerID], providerID)
+		modelName := firstNonEmpty(strings.TrimSpace(model.Name), modelID)
+		option := ModelOption{
+			ID:                        key,
+			Model:                     key,
+			DisplayName:               firstNonEmpty(providerName+" / "+modelName, key),
+			Description:               strings.TrimSpace(model.Description),
+			DefaultReasoningEffort:    openCodeDefaultReasoningEffort(model),
+			SupportsPersonality:       false,
+			IsDefault:                 strings.EqualFold(providerID, defaultProvider) && strings.EqualFold(modelID, defaultModel),
+			SupportedReasoningEfforts: openCodeReasoningOptions(model),
+		}
+		if option.Description == "" && providerName != providerID {
+			option.Description = providerName
+		}
+		models = append(models, option)
+		index[key] = option
+	}
+	sort.SliceStable(models, func(i, j int) bool {
+		if models[i].IsDefault != models[j].IsDefault {
+			return models[i].IsDefault
+		}
+		return strings.ToLower(models[i].DisplayName) < strings.ToLower(models[j].DisplayName)
+	})
+	s.mu.Lock()
+	s.modelOptions = append([]ModelOption(nil), models...)
+	s.modelOptionsByKey = index
+	if s.model != "" && s.reasoningEffort == "" {
+		if option, ok := index[s.model]; ok {
+			s.reasoningEffort = strings.TrimSpace(option.DefaultReasoningEffort)
+		}
+	}
+	s.mu.Unlock()
+	return models, nil
+}
+
 func (s *openCodeSession) refreshPendingRequests(ctx context.Context) error {
 	var permissions []openCodePermissionRequest
 	if err := s.getJSON(ctx, "/permission", &permissions); err != nil {
 		return err
 	}
-	var questions []openCodeQuestionRequest
-	if err := s.getJSON(ctx, "/question", &questions); err != nil {
-		return err
+	var questions []*ToolInputRequest
+	if s.apiV2 {
+		var forms []openCodeV2Form
+		if err := s.getJSON(ctx, "/question", &forms); err == nil {
+			for _, form := range forms {
+				if request := mapOpenCodeV2Form(form); request != nil {
+					questions = append(questions, request)
+				}
+			}
+		}
+	} else {
+		var legacy []openCodeQuestionRequest
+		if err := s.getJSON(ctx, "/question", &legacy); err != nil {
+			return err
+		}
+		for _, request := range legacy {
+			questions = append(questions, mapOpenCodeQuestion(request))
+		}
 	}
 
 	s.mu.Lock()
@@ -1112,10 +1460,10 @@ func (s *openCodeSession) refreshPendingRequests(ctx context.Context) error {
 
 	s.pendingToolInput = nil
 	for _, request := range questions {
-		if strings.TrimSpace(request.SessionID) != sessionID {
+		if strings.TrimSpace(request.ThreadID) != sessionID {
 			continue
 		}
-		s.pendingToolInput = mapOpenCodeQuestion(request)
+		s.pendingToolInput = request
 		break
 	}
 	s.reconcileBrowserInteractiveStateLocked()
@@ -1581,17 +1929,19 @@ func (s *openCodeSession) consumeEventStream(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/event", nil)
+	requestPath := s.apiPath("/event")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+requestPath, nil)
 	if err != nil {
 		return err
 	}
+	s.authorize(req)
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET /event: unexpected status %s", resp.Status)
+		return fmt.Errorf("GET %s: unexpected status %s", requestPath, resp.Status)
 	}
 
 	reader := bufio.NewReader(resp.Body)
@@ -1622,6 +1972,13 @@ func (s *openCodeSession) handleEventData(raw string) {
 	var event openCodeEvent
 	if err := json.Unmarshal([]byte(raw), &event); err != nil {
 		return
+	}
+	if s.apiV2 {
+		s.handleOpenCodeV2Event(event)
+		return
+	}
+	if len(event.Properties) == 0 {
+		event.Properties = event.Data
 	}
 	switch event.Type {
 	case "server.connected", "server.heartbeat", "file.watcher.updated":
@@ -1735,6 +2092,117 @@ func (s *openCodeSession) handleEventData(raw string) {
 			_ = s.refreshPendingRequests(context.Background())
 			s.notify()
 		}
+	}
+}
+
+func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
+	raw := event.Data
+	if len(raw) == 0 {
+		raw = event.Properties
+	}
+	var payload struct {
+		SessionID string          `json:"sessionID"`
+		MessageID string          `json:"messageID"`
+		PartID    string          `json:"partID"`
+		Field     string          `json:"field"`
+		Delta     string          `json:"delta"`
+		Status    json.RawMessage `json:"status"`
+		Part      json.RawMessage `json:"part"`
+		Form      openCodeV2Form  `json:"form"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return
+	}
+	if payload.SessionID != "" && strings.TrimSpace(payload.SessionID) != s.sessionID {
+		return
+	}
+	if payload.SessionID == "" && event.Location.Directory != "" && !sameCleanPath(event.Location.Directory, s.projectPath) {
+		return
+	}
+	switch event.Type {
+	case "server.connected", "server.heartbeat", "file.watcher.updated", "session.reasoning.delta":
+		return
+	case "session.text.delta":
+		if !strings.EqualFold(strings.TrimSpace(payload.Field), "text") && payload.Field != "" {
+			return
+		}
+		if strings.TrimSpace(payload.PartID) == "" || payload.Delta == "" {
+			return
+		}
+		s.mu.Lock()
+		s.touchBusyLocked()
+		if payload.MessageID != "" {
+			s.messageRole[payload.MessageID] = "assistant"
+		}
+		s.partKind[payload.PartID] = TranscriptAgent
+		s.appendDeltaToItemLocked(payload.PartID, TranscriptAgent, payload.Delta)
+		s.mu.Unlock()
+		s.notify()
+	case "session.tool.updated", "session.part.updated":
+		if len(payload.Part) == 0 {
+			_ = s.refreshSessionState(context.Background(), false)
+			return
+		}
+		normalized := normalizeOpenCodeV2Part(payload.Part, payload.SessionID, payload.MessageID, 0)
+		var header openCodePartHeader
+		if json.Unmarshal(normalized, &header) != nil || header.SessionID != s.sessionID {
+			return
+		}
+		s.mu.Lock()
+		s.touchBusyLocked()
+		role := s.messageRole[header.MessageID]
+		s.applyPartLocked(role, normalized, true)
+		s.mu.Unlock()
+		s.notify()
+	case "session.status":
+		var status openCodeStatus
+		if len(payload.Status) > 0 {
+			_ = json.Unmarshal(payload.Status, &status)
+			if status.Type == "" {
+				_ = json.Unmarshal(payload.Status, &status.Type)
+			}
+		}
+		s.mu.Lock()
+		s.touchLocked()
+		switch strings.ToLower(strings.TrimSpace(status.Type)) {
+		case "busy", "running", "retry", "working":
+			s.setBusyLocked(false)
+			if s.activeTurnID == "" {
+				s.activeTurnID = s.sessionID
+			}
+			s.status = "OpenCode is working..."
+			s.mu.Unlock()
+			s.notify()
+		default:
+			shouldRefresh := s.markIdleLocked()
+			s.mu.Unlock()
+			if shouldRefresh {
+				_ = s.refreshSessionState(context.Background(), false)
+			} else {
+				s.notify()
+			}
+		}
+	case "session.idle", "session.execution.completed", "session.execution.failed":
+		if payload.SessionID == "" || strings.TrimSpace(payload.SessionID) == s.sessionID {
+			_ = s.refreshSessionState(context.Background(), false)
+		}
+	case "form.created":
+		form := payload.Form
+		if form.SessionID == "" {
+			form.SessionID = payload.SessionID
+		}
+		if request := mapOpenCodeV2Form(form); request != nil {
+			s.mu.Lock()
+			s.pendingToolInput = request
+			s.reconcileBrowserInteractiveStateLocked()
+			s.mu.Unlock()
+			s.notify()
+		}
+	case "form.replied", "form.cancelled", "permission.asked", "permission.replied":
+		_ = s.refreshPendingRequests(context.Background())
+		s.notify()
+	case "session.message.updated", "message.updated":
+		_ = s.refreshSessionState(context.Background(), false)
 	}
 }
 
@@ -1975,10 +2443,12 @@ func (s *openCodeSession) getJSON(parent context.Context, path string, out any) 
 	ctx, cancel := context.WithTimeout(parent, openCodeRPCTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+path, nil)
+	requestPath := s.apiPath(path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+requestPath, nil)
 	if err != nil {
 		return err
 	}
+	s.authorize(req)
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return err
@@ -1986,10 +2456,23 @@ func (s *openCodeSession) getJSON(parent context.Context, path string, out any) 
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		return fmt.Errorf("GET %s: %s: %s", path, resp.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("GET %s: %s: %s", requestPath, resp.Status, strings.TrimSpace(string(body)))
 	}
 	if out == nil {
 		return nil
+	}
+	if s.apiV2 {
+		var envelope json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+			return err
+		}
+		var wrapped struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(envelope, &wrapped) == nil && len(wrapped.Data) > 0 {
+			envelope = wrapped.Data
+		}
+		return json.Unmarshal(envelope, out)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
@@ -1998,19 +2481,43 @@ func (s *openCodeSession) postJSON(parent context.Context, path string, payload 
 	ctx, cancel := context.WithTimeout(parent, openCodeRPCTimeout)
 	defer cancel()
 
+	var err error
 	raw := []byte("{}")
 	if payload != nil {
-		var err error
 		raw, err = json.Marshal(payload)
 		if err != nil {
 			return err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+path, bytes.NewReader(raw))
+	requestPath := s.apiPath(path)
+	if s.apiV2 && path == "/session" {
+		requestPath = "/api/session"
+		if payload == nil {
+			raw, err = json.Marshal(openCodeV2SessionCreate{Location: openCodeLocation{Directory: s.projectPath}})
+			if err != nil {
+				return err
+			}
+		}
+	} else if s.apiV2 && strings.HasSuffix(path, "/abort") {
+		requestPath = "/api" + strings.TrimSuffix(path, "/abort") + "/interrupt"
+	} else if s.apiV2 && strings.HasPrefix(path, "/permission/") && strings.HasSuffix(path, "/reply") {
+		requestPath = "/api/session/" + url.PathEscape(s.sessionID) + path
+		var reply openCodePermissionReply
+		if err := json.Unmarshal(raw, &reply); err == nil {
+			raw, err = json.Marshal(struct {
+				Decision string `json:"decision"`
+			}{Decision: reply.Reply})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+requestPath, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("content-type", "application/json")
+	s.authorize(req)
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return err
@@ -2018,12 +2525,95 @@ func (s *openCodeSession) postJSON(parent context.Context, path string, payload 
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		return fmt.Errorf("POST %s: %s: %s", path, resp.Status, strings.TrimSpace(string(data)))
+		return fmt.Errorf("POST %s: %s: %s", requestPath, resp.Status, strings.TrimSpace(string(data)))
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
+	if s.apiV2 {
+		var envelope json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+			return err
+		}
+		var wrapped struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(envelope, &wrapped) == nil && len(wrapped.Data) > 0 {
+			envelope = wrapped.Data
+		}
+		return json.Unmarshal(envelope, out)
+	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (s *openCodeSession) apiPath(path string) string {
+	if !s.apiV2 {
+		return path
+	}
+	switch path {
+	case "/session/status":
+		return "/api/session/active"
+	case "/permission":
+		return "/api/session/" + url.PathEscape(strings.TrimSpace(s.sessionID)) + "/permission"
+	case "/question":
+		return "/api/session/" + url.PathEscape(strings.TrimSpace(s.sessionID)) + "/form"
+	default:
+		return "/api" + path
+	}
+}
+
+func (s *openCodeSession) authorize(req *http.Request) {
+	if password := strings.TrimSpace(s.password); password != "" {
+		req.SetBasicAuth("opencode", password)
+	}
+}
+
+func (s *openCodeSession) detectOpenCodeAPIVersion(parent context.Context, v2Hint bool) error {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	probe := func(path string) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+path, nil)
+		if err != nil {
+			return 0, err
+		}
+		s.authorize(req)
+		resp, err := s.http.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		return resp.StatusCode, nil
+	}
+	for _, path := range []string{"/api/info", "/api/session?limit=1"} {
+		status, err := probe(path)
+		if err == nil && status >= 200 && status < 300 {
+			s.apiV2 = true
+			return nil
+		}
+	}
+	if v2Hint {
+		return fmt.Errorf("OpenCode v2 server started, but its API could not be reached")
+	}
+	for _, path := range []string{"/session?limit=1", "/agent"} {
+		status, err := probe(path)
+		if err == nil && status >= 200 && status < 300 {
+			s.apiV2 = false
+			return nil
+		}
+	}
+	// Older v1 builds do not expose an info route. Keep the readiness-line
+	// version as the last resort for these builds after checking their root API.
+	s.apiV2 = false
+	return nil
+}
+
+type openCodeLocation struct {
+	Directory string `json:"directory"`
+}
+
+type openCodeV2SessionCreate struct {
+	Location openCodeLocation `json:"location"`
 }
 
 type openCodePermissionOverride struct {
@@ -2162,29 +2752,35 @@ func buildOpenCodeServerCommandWithPolicy(projectPath string, preset codexcli.Pr
 	return cmd, nil
 }
 
-func startOpenCodeServer(req LaunchRequest, xdgConfigHome string) (string, *exec.Cmd, <-chan error, error) {
+func startOpenCodeServer(req LaunchRequest, xdgConfigHome string) (string, string, bool, *exec.Cmd, <-chan error, error) {
 	cmd, err := buildOpenCodeServerCommandForLaunch(req, xdgConfigHome)
 	if err != nil {
-		return "", nil, nil, err
+		return "", "", false, nil, nil, err
 	}
 	cmd.Env = browserctl.AppendEnv(cmd.Env, string(ProviderOpenCode), req.PlaywrightPolicy)
-	baseURL, exited, err := startOpenCodeServerCommand(cmd, openCodeRPCTimeout)
+	baseURL, password, v2, exited, err := startOpenCodeServerCommandWithAuth(cmd, openCodeRPCTimeout)
 	if err != nil {
-		return "", nil, nil, err
+		return "", "", false, nil, nil, err
 	}
-	return baseURL, cmd, exited, nil
+	return baseURL, password, v2, cmd, exited, nil
 }
 
 // startOpenCodeServerCommand accepts a command and timeout so startup can be
 // tested without installing OpenCode. exited has the sole cmd.Wait result.
 func startOpenCodeServerCommand(cmd *exec.Cmd, timeout time.Duration) (string, <-chan error, error) {
+	baseURL, _, _, exited, err := startOpenCodeServerCommandWithAuth(cmd, timeout)
+	return baseURL, exited, err
+}
+
+func startOpenCodeServerCommandWithAuth(cmd *exec.Cmd, timeout time.Duration) (string, string, bool, <-chan error, error) {
 	stdout, stderr, err := startWithOwnedOutputPipes(cmd)
 	if err != nil {
-		return "", nil, err
+		return "", "", false, nil, err
 	}
 
 	var stderrMu sync.Mutex
 	var stderrTail bytes.Buffer
+	password := openCodeServerPasswordFromEnv(cmd.Env)
 	withStderr := func(err error) error {
 		stderrMu.Lock()
 		detail := strings.TrimSpace(stderrTail.String())
@@ -2194,7 +2790,11 @@ func startOpenCodeServerCommand(cmd *exec.Cmd, timeout time.Duration) (string, <
 		}
 		return fmt.Errorf("%w (%s)", err, detail)
 	}
-	ready := make(chan string, 1)
+	type readyInfo struct {
+		url string
+		v2  bool
+	}
+	ready := make(chan readyInfo, 1)
 	streamErr := make(chan error, 2)
 	var once sync.Once
 	handle := func(r *os.File) {
@@ -2204,9 +2804,16 @@ func startOpenCodeServerCommand(cmd *exec.Cmd, timeout time.Duration) (string, <
 		scanner.Buffer(buf, maxTokenSize)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
-			if strings.HasPrefix(line, openCodeListeningPrefix) {
-				url := strings.TrimSpace(strings.TrimPrefix(line, openCodeListeningPrefix))
-				once.Do(func() { ready <- url })
+			if url, v2, ok := openCodeReadyLine(line); ok {
+				once.Do(func() { ready <- readyInfo{url: url, v2: v2} })
+				continue
+			}
+			if parsedPassword, ok := openCodePasswordLine(line); ok {
+				stderrMu.Lock()
+				if password == "" {
+					password = parsedPassword
+				}
+				stderrMu.Unlock()
 				continue
 			}
 			if line == "" {
@@ -2244,26 +2851,68 @@ func startOpenCodeServerCommand(cmd *exec.Cmd, timeout time.Duration) (string, <
 		captured.Wait()
 		exited <- err
 	}()
-	fail := func(err error) (string, <-chan error, error) {
+	fail := func(err error) (string, string, bool, <-chan error, error) {
 		_ = cmd.Process.Kill()
 		<-exited
-		return "", nil, withStderr(err)
+		return "", "", false, nil, withStderr(err)
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case baseURL := <-ready:
-		return strings.TrimRight(baseURL, "/"), exited, nil
+	case info := <-ready:
+		stderrMu.Lock()
+		readyPassword := password
+		stderrMu.Unlock()
+		return strings.TrimRight(info.url, "/"), readyPassword, info.v2, exited, nil
 	case err := <-streamErr:
 		return fail(err)
 	case err := <-exited:
 		if err == nil {
 			err = io.EOF
 		}
-		return "", nil, withStderr(fmt.Errorf("opencode server exited before startup: %w", err))
+		return "", "", false, nil, withStderr(fmt.Errorf("opencode server exited before startup: %w", err))
 	case <-timer.C:
 		return fail(fmt.Errorf("timed out waiting for opencode server to start"))
 	}
+}
+
+func openCodeReadyLine(line string) (string, bool, bool) {
+	if strings.HasPrefix(line, openCodeListeningPrefix) {
+		return strings.TrimSpace(strings.TrimPrefix(line, openCodeListeningPrefix)), false, true
+	}
+	const v2Prefix = "server listening on "
+	if strings.HasPrefix(line, v2Prefix) {
+		return strings.TrimSpace(strings.TrimPrefix(line, v2Prefix)), true, true
+	}
+	return "", false, false
+}
+
+func openCodePasswordLine(line string) (string, bool) {
+	const prefix = "server password"
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), prefix) {
+		return "", false
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), prefix))
+	value = strings.TrimSpace(strings.TrimPrefix(value, ":"))
+	if value == "" {
+		return "", false
+	}
+	return value, true
+}
+
+func openCodeServerPasswordFromEnv(env []string) string {
+	if env == nil {
+		env = os.Environ()
+	}
+	for _, key := range []string{"OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"} {
+		prefix := key + "="
+		for _, entry := range env {
+			if strings.HasPrefix(entry, prefix) {
+				return strings.TrimSpace(strings.TrimPrefix(entry, prefix))
+			}
+		}
+	}
+	return ""
 }
 
 func buildOpenCodePromptRequest(input Submission, agent, model, reasoning string) (openCodePromptRequest, error) {
@@ -2298,6 +2947,40 @@ func buildOpenCodePromptRequest(input Submission, agent, model, reasoning string
 		req.Variant = reasoning
 	}
 	return req, nil
+}
+
+func buildOpenCodeV2PromptRequest(input Submission) (openCodeV2PromptRequest, error) {
+	request := openCodeV2PromptRequest{Text: strings.TrimSpace(input.Text)}
+	for _, attachment := range input.Attachments {
+		if attachment.Kind != AttachmentLocalImage {
+			continue
+		}
+		file, err := openCodeFilePart(attachment.Path)
+		if err != nil {
+			return openCodeV2PromptRequest{}, err
+		}
+		request.Files = append(request.Files, file)
+	}
+	return request, nil
+}
+
+type openCodeV2PromptRequest struct {
+	Text  string               `json:"text,omitempty"`
+	Files []openCodePromptPart `json:"files,omitempty"`
+}
+
+type openCodeV2ModelSelection struct {
+	ID         string `json:"id"`
+	ProviderID string `json:"providerID"`
+	Variant    string `json:"variant,omitempty"`
+}
+
+type openCodeV2ModelRequest struct {
+	Model openCodeV2ModelSelection `json:"model"`
+}
+
+type openCodeV2AgentRequest struct {
+	Agent string `json:"agent"`
 }
 
 func openCodeFilePart(path string) (openCodePromptPart, error) {
@@ -2552,10 +3235,36 @@ func splitOpenCodeModelKey(value string) (string, string) {
 }
 
 func openCodeReasoningOptions(model openCodeProviderModel) []ReasoningEffortOption {
-	options := make([]ReasoningEffortOption, 0, len(model.Variants))
+	type variantSpec struct {
+		ID              string         `json:"id"`
+		Name            string         `json:"name"`
+		ReasoningEffort string         `json:"reasoningEffort"`
+		Options         map[string]any `json:"options"`
+	}
+	variants := make(map[string]variantSpec)
+	if len(model.Variants) > 0 {
+		if json.Unmarshal(model.Variants, &variants) != nil {
+			var list []variantSpec
+			if json.Unmarshal(model.Variants, &list) == nil {
+				for index, variant := range list {
+					id := firstNonEmpty(strings.TrimSpace(variant.ID), strings.TrimSpace(variant.Name))
+					if id == "" {
+						id = fmt.Sprintf("variant_%d", index+1)
+					}
+					variants[id] = variant
+				}
+			}
+		}
+	}
+	options := make([]ReasoningEffortOption, 0, len(variants))
 	seen := map[string]struct{}{}
-	for variantID, variant := range model.Variants {
+	for variantID, variant := range variants {
 		effort := strings.TrimSpace(variant.ReasoningEffort)
+		if effort == "" {
+			if raw, ok := variant.Options["reasoningEffort"].(string); ok {
+				effort = strings.TrimSpace(raw)
+			}
+		}
 		if effort == "" {
 			effort = strings.TrimSpace(variantID)
 		}
@@ -2566,7 +3275,7 @@ func openCodeReasoningOptions(model openCodeProviderModel) []ReasoningEffortOpti
 			continue
 		}
 		seen[effort] = struct{}{}
-		description := strings.TrimSpace(variantID)
+		description := firstNonEmpty(strings.TrimSpace(variant.Name), strings.TrimSpace(variantID))
 		if description == effort {
 			description = ""
 		}
@@ -2669,6 +3378,34 @@ func mapOpenCodeQuestion(request openCodeQuestionRequest) *ToolInputRequest {
 			})
 		}
 		out.Questions = append(out.Questions, item)
+	}
+	return out
+}
+
+func mapOpenCodeV2Form(form openCodeV2Form) *ToolInputRequest {
+	if strings.TrimSpace(form.ID) == "" {
+		return nil
+	}
+	out := &ToolInputRequest{ID: strings.TrimSpace(form.ID), ThreadID: strings.TrimSpace(form.SessionID)}
+	for index, question := range form.Questions {
+		id := strings.TrimSpace(question.ID)
+		if id == "" {
+			id = fmt.Sprintf("question_%d", index+1)
+		}
+		item := ToolInputQuestion{
+			Header:      firstNonEmpty(strings.TrimSpace(question.Header), strings.TrimSpace(question.Title)),
+			ID:          id,
+			Question:    firstNonEmpty(strings.TrimSpace(question.Question), strings.TrimSpace(question.Prompt), strings.TrimSpace(question.Title)),
+			IsOther:     question.Custom,
+			MultiSelect: question.Multiple,
+		}
+		for _, option := range question.Options {
+			item.Options = append(item.Options, ToolInputOption{Label: strings.TrimSpace(option.Label), Description: strings.TrimSpace(option.Description)})
+		}
+		out.Questions = append(out.Questions, item)
+	}
+	if len(out.Questions) == 0 {
+		return nil
 	}
 	return out
 }

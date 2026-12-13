@@ -2,9 +2,7 @@ package opencode
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,69 +40,19 @@ func (d *Detector) Detect(ctx context.Context, scope scanner.PathScope) (map[str
 	}
 	defer db.Close()
 
-	var v1, v2 int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'session'").Scan(&v1); err != nil {
-		return nil, err
-	}
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").Scan(&v2); err != nil {
-		return nil, err
-	}
-	if v1 == 0 && v2 == 0 {
-		return nil, fmt.Errorf("unsupported OpenCode database schema: no session table")
-	}
-	query := `
-		SELECT
-			s.id,
-			s.directory,
-			p.worktree,
-			s.time_created,
-			s.time_updated,
-			s.time_archived,
-			COALESCE((SELECT MAX(m.time_updated) FROM message m WHERE m.session_id = s.id), 0),
-			COALESCE((SELECT MAX(pt.time_updated) FROM part pt WHERE pt.session_id = s.id), 0)
-		FROM session s
-		LEFT JOIN project p ON p.id = s.project_id
-	`
-	v2Query := `
-		SELECT s.id, s.directory, p.worktree, s.time_created, s.time_updated, s.time_archived,
-			COALESCE((SELECT MAX(m.time_updated) FROM session_message m WHERE m.session_id = s.id), 0),
-			COALESCE((SELECT MAX(pt.time_updated) FROM session_part pt WHERE pt.session_id = s.id), 0)
-		FROM session_v2 s
-		LEFT JOIN project p ON p.id = s.project_id
-	`
-	if v1 == 0 {
-		query = v2Query
-	} else if v2 != 0 {
-		query += " WHERE NOT EXISTS (SELECT 1 FROM session_v2 v2 WHERE v2.id = s.id) UNION ALL " + v2Query
-	}
-	rows, err := db.QueryContext(ctx, query)
+	sessions, err := opencodesqlite.ReadSessions(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	results := map[string]*model.DetectorProjectActivity{}
-	for rows.Next() {
-		var (
-			sessionID    string
-			directory    string
-			worktree     sql.NullString
-			timeCreated  int64
-			timeUpdated  int64
-			timeArchived sql.NullInt64
-			maxMsgAt     int64
-			maxPartAt    int64
-		)
-		if err := rows.Scan(&sessionID, &directory, &worktree, &timeCreated, &timeUpdated, &timeArchived, &maxMsgAt, &maxPartAt); err != nil {
-			continue
-		}
-		if timeArchived.Valid && timeArchived.Int64 > 0 {
+	for _, record := range sessions {
+		if record.Archived {
 			continue
 		}
 
-		projectPath := directory
-		if projectPath == "" && worktree.Valid {
-			projectPath = worktree.String
+		projectPath := record.Directory
+		if projectPath == "" {
+			projectPath = record.Worktree
 		}
 		if projectPath == "" {
 			continue
@@ -123,21 +71,21 @@ func (d *Detector) Detect(ctx context.Context, scope scanner.PathScope) (map[str
 			results[projectPath] = entry
 		}
 
-		startedAt := unixToTimeFlexible(timeCreated)
-		activityUpdatedAt := timeUpdated
-		if maxMsgAt > 0 || maxPartAt > 0 {
-			activityUpdatedAt = maxMsgAt
-			if maxPartAt > activityUpdatedAt {
-				activityUpdatedAt = maxPartAt
+		startedAt := unixToTimeFlexible(record.TimeCreated)
+		activityUpdatedAt := record.TimeUpdated
+		if record.MaxMessageAt > 0 || record.MaxPartAt > 0 {
+			activityUpdatedAt = record.MaxMessageAt
+			if record.MaxPartAt > activityUpdatedAt {
+				activityUpdatedAt = record.MaxPartAt
 			}
 		}
 		updatedAt := unixToTimeFlexible(activityUpdatedAt)
 
 		session := model.NormalizeSessionEvidenceIdentity(model.SessionEvidence{
-			SessionID:           sessionID,
+			SessionID:           record.ID,
 			ProjectPath:         projectPath,
 			DetectedProjectPath: projectPath,
-			SessionFile:         fmt.Sprintf("%s#session:%s", dbPath, sessionID),
+			SessionFile:         dbPath + "#session:" + record.ID,
 			Format:              "opencode_db",
 			StartedAt:           startedAt,
 			LastEventAt:         updatedAt,
@@ -154,10 +102,6 @@ func (d *Detector) Detect(ctx context.Context, scope scanner.PathScope) (map[str
 			entry.LastActivity = updatedAt
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
 	for _, entry := range results {
 		sort.Slice(entry.Sessions, func(i, j int) bool {
 			return entry.Sessions[i].LastEventAt.After(entry.Sessions[j].LastEventAt)

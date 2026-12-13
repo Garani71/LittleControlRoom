@@ -434,3 +434,37 @@ func TestChatSearchIndexesOpenCodeSessionsAndReindexesOnChange(t *testing.T) {
 		t.Fatalf("reindexed opencode hits = %+v", got.Hits)
 	}
 }
+
+func TestChatSearchIndexesOpenCodeV2Messages(t *testing.T) {
+	st := chatSearchTestStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	dbPath := filepath.Join(t.TempDir(), "opencode-v2.db")
+	oc, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oc.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER, time_updated INTEGER)`,
+		`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)`,
+		`CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)`,
+		`INSERT INTO session_v2 VALUES ('ses_v2', '/repos/oc-v2', ` + strconv.FormatInt(now.UnixMilli(), 10) + `, ` + strconv.FormatInt(now.UnixMilli(), 10) + `)`,
+		`INSERT INTO session_message VALUES ('m1', 'ses_v2', 'user', 1, ` + strconv.FormatInt(now.Add(-time.Hour).UnixMilli(), 10) + `, ` + strconv.FormatInt(now.Add(-time.Hour).UnixMilli(), 10) + `, '{"text":"Inspect the Strata provider wiring"}')`,
+		`INSERT INTO session_part VALUES ('m1', 'ses_v2', 0, ` + strconv.FormatInt(now.Add(-time.Hour).UnixMilli(), 10) + `, ` + strconv.FormatInt(now.Add(-time.Hour).UnixMilli(), 10) + `, '{"type":"text","text":"Inspect the Strata provider wiring"}')`,
+	} {
+		if _, err := oc.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	session := model.SessionEvidence{
+		Source: model.SessionSourceOpenCode, SessionID: "ses_v2", RawSessionID: "ses_v2",
+		SessionFile: dbPath + "#session:ses_v2", Format: "opencode_db", SnapshotHash: "v2-h1", LastEventAt: now.Add(-time.Hour),
+	}
+	upsertChatSearchProject(t, st, chatSearchFixtureProject{path: "/repos/oc-v2", name: "oc-v2", session: session})
+	refreshChatSearch(t, st)
+	got := searchChats(t, st, model.ChatSearchRequest{Query: "Strata"})
+	if len(got.Hits) != 1 || got.Hits[0].Source != model.SessionSourceOpenCode || got.Hits[0].Role != "user" || got.Hits[0].Snippet != "Inspect the Strata provider wiring" {
+		t.Fatalf("v2 opencode hits = %+v", got.Hits)
+	}
+}

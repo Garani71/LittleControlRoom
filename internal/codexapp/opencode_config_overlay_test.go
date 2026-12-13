@@ -1,11 +1,13 @@
 package codexapp
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPrepareOpenCodeConfigOverlayShadowsPlaywrightSkillAndSymlinksRest(t *testing.T) {
@@ -108,6 +110,10 @@ func TestOpenCodeConfigOverlayDebugSkillShowsShadowPlaywrightSkill(t *testing.T)
 	if _, err := exec.LookPath("opencode"); err != nil {
 		t.Skip("opencode not installed")
 	}
+	version, versionErr := exec.Command("opencode", "--version").Output()
+	if versionErr != nil {
+		t.Skip("could not read installed opencode version")
+	}
 
 	sourceRoot := filepath.Join(t.TempDir(), "opencode")
 	sourceSkillsDir := filepath.Join(sourceRoot, "skills")
@@ -121,6 +127,11 @@ func TestOpenCodeConfigOverlayDebugSkillShowsShadowPlaywrightSkill(t *testing.T)
 	overlayRoot, err := prepareOpenCodeConfigOverlay(t.TempDir(), sourceRoot)
 	if err != nil {
 		t.Fatalf("prepareOpenCodeConfigOverlay() error = %v", err)
+	}
+	versionParts := strings.Fields(strings.TrimSpace(string(version)))
+	if len(versionParts) > 0 && strings.HasPrefix(strings.TrimPrefix(versionParts[len(versionParts)-1], "v"), "2.") {
+		testOpenCodeV2OverlaySkills(t, overlayRoot)
+		return
 	}
 
 	cmd := exec.Command("opencode", "debug", "skill")
@@ -154,5 +165,82 @@ func TestOpenCodeConfigOverlayDebugSkillShowsShadowPlaywrightSkill(t *testing.T)
 	}
 	if !strings.Contains(text, filepath.Join(overlayRoot, "opencode", "skills", "playwright", "SKILL.md")) {
 		t.Fatalf("debug skill output missing overlay playwright skill path: %s", text)
+	}
+}
+
+func testOpenCodeV2OverlaySkills(t *testing.T, overlayRoot string) {
+	t.Helper()
+	projectPath, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataHome := t.TempDir()
+	cmd, err := buildOpenCodeServerCommandForLaunch(LaunchRequest{
+		Provider: ProviderOpenCode, ProjectPath: projectPath, Preset: "safe",
+	}, overlayRoot)
+	if err != nil {
+		t.Fatalf("build v2 overlay server command: %v", err)
+	}
+	cmd.Env = withEnvOverride(cmd.Env, "XDG_DATA_HOME", dataHome)
+	cmd.Env = withEnvOverride(cmd.Env, "HOME", t.TempDir())
+	baseURL, password, v2, exited, err := startOpenCodeServerCommandWithAuth(cmd, openCodeRPCTimeout)
+	if err != nil {
+		t.Fatalf("start v2 overlay server: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	})
+	if !v2 {
+		t.Fatal("installed OpenCode v2 reported its v1 server readiness contract")
+	}
+	session := &openCodeSession{baseURL: baseURL, password: password, apiV2: true, http: newOpenCodeHTTPClient()}
+	var agents openCodeAgents
+	if err := session.getJSON(t.Context(), "/agent", &agents); err != nil {
+		t.Fatalf("GET v2 agents: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	var skills []struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	query := url.QueryEscape(projectPath)
+	var lastErr error
+	for _, path := range []string{"/skill", "/skill?directory=" + query, "/skill?location%5Bdirectory%5D=" + query, "/skill?path=" + query} {
+		skills = nil
+		if err := session.getJSON(t.Context(), path, &skills); err != nil {
+			lastErr = err
+			continue
+		}
+		if len(skills) > 2 {
+			break
+		}
+	}
+	if lastErr != nil && len(skills) == 0 {
+		t.Fatalf("GET v2 skills: %v", lastErr)
+	}
+	byID := make(map[string]struct {
+		Name        string
+		Description string
+	}, len(skills))
+	for _, skill := range skills {
+		key := strings.TrimSpace(skill.ID)
+		if key == "" {
+			key = strings.TrimSpace(skill.Name)
+		}
+		byID[key] = struct {
+			Name        string
+			Description string
+		}{Name: skill.Name, Description: skill.Description}
+	}
+	if _, ok := byID["helper"]; !ok {
+		t.Fatalf("v2 skill API is missing the overlay helper skill: %#v", byID)
+	}
+	playwright := byID["playwright"]
+	if !strings.Contains(playwright.Description, "Use the embedded Playwright MCP tools already wired through Little Control Room") {
+		t.Fatalf("v2 Playwright skill description = %q", playwright.Description)
 	}
 }

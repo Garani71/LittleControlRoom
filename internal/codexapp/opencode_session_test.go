@@ -446,6 +446,15 @@ func TestOpenCodeManagedPlaywrightConfigSmoke(t *testing.T) {
 	if _, err := exec.LookPath("opencode"); err != nil {
 		t.Skip("opencode not installed")
 	}
+	version, err := exec.Command("opencode", "--version").Output()
+	if err != nil {
+		t.Skip("could not read installed opencode version")
+	}
+	versionParts := strings.Fields(strings.TrimSpace(string(version)))
+	if len(versionParts) > 0 && strings.HasPrefix(strings.TrimPrefix(versionParts[len(versionParts)-1], "v"), "2.") {
+		testOpenCodeManagedPlaywrightConfigV2(t)
+		return
+	}
 
 	executablePath, err := os.Executable()
 	if err != nil {
@@ -479,15 +488,10 @@ func TestOpenCodeManagedPlaywrightConfigSmoke(t *testing.T) {
 		t.Fatalf("opencode debug config error = %v", err)
 	}
 
-	var cfg struct {
-		MCP map[string]openCodeMCPServerOverride `json:"mcp"`
-	}
-	if err := json.Unmarshal(output, &cfg); err != nil {
-		t.Fatalf("unmarshal opencode debug config: %v\n%s", err, string(output))
-	}
-	override, ok := cfg.MCP["playwright"]
+	mcp := openCodeDebugConfigMCP(output)
+	override, ok := mcp["playwright"]
 	if !ok {
-		t.Fatalf("resolved config MCP override = %#v, want playwright entry", cfg.MCP)
+		t.Fatalf("resolved config MCP override = %#v, want playwright entry", mcp)
 	}
 	if len(override.Command) < 2 || override.Command[0] != executablePath {
 		t.Fatalf("resolved playwright command = %#v, want lcroom executable %q", override.Command, executablePath)
@@ -495,15 +499,129 @@ func TestOpenCodeManagedPlaywrightConfigSmoke(t *testing.T) {
 	if !containsString(override.Command, "playwright-mcp") {
 		t.Fatalf("resolved playwright command = %#v, want playwright-mcp args", override.Command)
 	}
-	runtimeOverride, ok := cfg.MCP["lcr_runtime"]
+	runtimeOverride, ok := mcp["lcr_runtime"]
 	if !ok {
-		t.Fatalf("resolved config MCP override = %#v, want lcr_runtime entry", cfg.MCP)
+		t.Fatalf("resolved config MCP override = %#v, want lcr_runtime entry", mcp)
 	}
 	if len(runtimeOverride.Command) < 2 || runtimeOverride.Command[0] != executablePath {
 		t.Fatalf("resolved runtime command = %#v, want lcroom executable %q", runtimeOverride.Command, executablePath)
 	}
 	if !containsString(runtimeOverride.Command, "runtime-mcp") {
 		t.Fatalf("resolved runtime command = %#v, want runtime-mcp args", runtimeOverride.Command)
+	}
+}
+
+func testOpenCodeManagedPlaywrightConfigV2(t *testing.T) {
+	t.Helper()
+
+	executablePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("could not find inert local MCP command")
+	}
+	runtimeManager := projectrun.NewManager()
+	defer func() { _ = runtimeManager.CloseAll() }()
+	projectPath := t.TempDir()
+	req := LaunchRequest{
+		Provider:                 ProviderOpenCode,
+		ProjectPath:              projectPath,
+		AppDataDir:               t.TempDir(),
+		CLIExecutablePath:        executablePath,
+		OpenCodeDataHome:         t.TempDir(),
+		RuntimeManager:           runtimeManager,
+		PlaywrightPolicy:         browserctl.Policy{ManagementMode: browserctl.ManagementModeManaged, DefaultBrowserMode: browserctl.BrowserModeHeadless, LoginMode: browserctl.LoginModePromote, IsolationScope: browserctl.IsolationScopeTask},
+		ManagedBrowserSessionKey: "session-demo",
+		Preset:                   codexcli.PresetSafe,
+	}
+	configContent, err := openCodeConfigContentForLaunch(req)
+	if err != nil {
+		t.Fatalf("openCodeConfigContentForLaunch() error = %v", err)
+	}
+	var injected struct {
+		MCP map[string]json.RawMessage `json:"mcp"`
+	}
+	if err := json.Unmarshal([]byte(configContent), &injected); err != nil {
+		t.Fatalf("unmarshal injected config: %v", err)
+	}
+	for _, name := range []string{"playwright", "lcr_runtime"} {
+		if _, ok := injected.MCP[name]; !ok {
+			t.Fatalf("injected v2-compatible MCP config is missing %q: %s", name, configContent)
+		}
+	}
+
+	cmd, err := buildOpenCodeServerCommandForLaunch(req, t.TempDir())
+	if err != nil {
+		t.Fatalf("build v2 server command: %v", err)
+	}
+	cmd.Env = withEnvOverride(cmd.Env, "HOME", t.TempDir())
+	baseURL, password, v2, exited, err := startOpenCodeServerCommandWithAuth(cmd, openCodeRPCTimeout)
+	if err != nil {
+		t.Fatalf("start v2 server for MCP config smoke test: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+	})
+	if !v2 {
+		t.Fatal("installed OpenCode v2 reported its v1 server readiness contract")
+	}
+	session := &openCodeSession{baseURL: baseURL, password: password, apiV2: true, http: newOpenCodeHTTPClient()}
+	var agents json.RawMessage
+	if err := session.getJSON(t.Context(), "/agent", &agents); err != nil {
+		t.Fatalf("GET v2 agents: %v", err)
+	}
+	var servers json.RawMessage
+	if err := session.getJSON(t.Context(), "/mcp", &servers); err != nil {
+		t.Fatalf("GET v2 MCP servers: %v", err)
+	}
+	for _, name := range []string{"playwright", "lcr_runtime"} {
+		if !strings.Contains(string(servers), name) {
+			t.Fatalf("v2 MCP API is missing injected server %q: %s", name, servers)
+		}
+	}
+}
+
+func openCodeDebugConfigMCP(output []byte) map[string]openCodeMCPServerOverride {
+	result := map[string]openCodeMCPServerOverride{}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(output, &root) == nil {
+		mergeOpenCodeDebugMCP(result, root["mcp"])
+		return result
+	}
+	var sources []struct {
+		Info json.RawMessage `json:"info"`
+	}
+	if json.Unmarshal(output, &sources) != nil {
+		return result
+	}
+	for _, source := range sources {
+		var info map[string]json.RawMessage
+		if json.Unmarshal(source.Info, &info) == nil {
+			mergeOpenCodeDebugMCP(result, info["mcp"])
+		}
+	}
+	return result
+}
+
+func mergeOpenCodeDebugMCP(result map[string]openCodeMCPServerOverride, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var nested struct {
+		Servers map[string]openCodeMCPServerOverride `json:"servers"`
+	}
+	if json.Unmarshal(raw, &nested) == nil && nested.Servers != nil {
+		for key, value := range nested.Servers {
+			result[key] = value
+		}
+		return
+	}
+	var servers map[string]openCodeMCPServerOverride
+	if json.Unmarshal(raw, &servers) == nil {
+		for key, value := range servers {
+			result[key] = value
+		}
 	}
 }
 

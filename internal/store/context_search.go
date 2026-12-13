@@ -958,64 +958,14 @@ func contextOpenCodeTranscriptItems(ctx context.Context, sessionRef string) ([]c
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		WITH recent_messages AS (
-			SELECT id, time_created, data
-			FROM message
-			WHERE session_id = ?
-			ORDER BY time_created DESC
-			LIMIT %d
-		)
-		SELECT rm.id, rm.data, p.data
-		FROM recent_messages rm
-		LEFT JOIN part p ON p.message_id = rm.id
-		ORDER BY rm.time_created ASC, p.time_created ASC
-	`, contextSearchOpenCodeRecentMsgLimit), sessionID)
+	messages, err := opencodesqlite.ReadMessages(ctx, db, sessionID, true, contextSearchOpenCodeRecentMsgLimit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	type messageEntry struct {
-		Role  string
-		Parts []string
-	}
-	order := []string{}
-	entries := map[string]*messageEntry{}
-	for rows.Next() {
-		var (
-			messageID   string
-			messageData string
-			partData    sql.NullString
-		)
-		if err := rows.Scan(&messageID, &messageData, &partData); err != nil {
-			return nil, err
-		}
-		entry, ok := entries[messageID]
-		if !ok {
-			entry = &messageEntry{Role: parseContextOpenCodeRole(messageData)}
-			entries[messageID] = entry
-			order = append(order, messageID)
-		}
-		if !partData.Valid {
-			continue
-		}
-		if text := parseContextOpenCodeTextPart(partData.String); text != "" {
-			entry.Parts = append(entry.Parts, text)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
 	items := []contextTranscriptItem{}
 	lastLine := ""
-	for _, id := range order {
-		entry := entries[id]
-		item := contextTranscriptItem{
-			Role: entry.Role,
-			Text: strings.Join(entry.Parts, "\n\n"),
-		}
+	for _, message := range messages {
+		item := contextTranscriptItemFromOpenCode(message)
 		line := contextTranscriptLine(item)
 		if line == "" || line == lastLine {
 			continue
@@ -1510,68 +1460,19 @@ func compactContextOpenCodeTranscript(ctx context.Context, sessionRef string) (s
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		WITH recent_messages AS (
-			SELECT id, time_created, data
-			FROM message
-			WHERE session_id = ?
-			ORDER BY time_created DESC
-			LIMIT %d
-		)
-		SELECT rm.id, rm.data, p.data
-		FROM recent_messages rm
-		LEFT JOIN part p ON p.message_id = rm.id
-		ORDER BY rm.time_created ASC, p.time_created ASC
-	`, contextSearchOpenCodeRecentMsgLimit), sessionID)
+	messages, err := opencodesqlite.ReadMessages(ctx, db, sessionID, true, contextSearchOpenCodeRecentMsgLimit)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-
-	type messageEntry struct {
-		Role  string
-		Parts []string
-	}
-	order := []string{}
-	entries := map[string]*messageEntry{}
-	for rows.Next() {
-		var (
-			messageID   string
-			messageData string
-			partData    sql.NullString
-		)
-		if err := rows.Scan(&messageID, &messageData, &partData); err != nil {
-			return "", err
-		}
-		entry, ok := entries[messageID]
-		if !ok {
-			entry = &messageEntry{Role: parseContextOpenCodeRole(messageData)}
-			entries[messageID] = entry
-			order = append(order, messageID)
-		}
-		if !partData.Valid {
-			continue
-		}
-		if text := parseContextOpenCodeTextPart(partData.String); text != "" {
-			entry.Parts = append(entry.Parts, text)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-
 	lines := []string{}
 	totalBytes := 0
 	lastLine := ""
-	for _, id := range order {
-		entry := entries[id]
-		if !contextAllowedTranscriptRole(entry.Role) {
+	for _, message := range messages {
+		item := contextTranscriptItemFromOpenCode(message)
+		if !contextAllowedTranscriptRole(item.Role) {
 			continue
 		}
-		line := contextTranscriptLine(contextTranscriptItem{
-			Role: entry.Role,
-			Text: strings.Join(entry.Parts, "\n\n"),
-		})
+		line := contextTranscriptLine(item)
 		if line == "" || line == lastLine {
 			continue
 		}
@@ -1601,25 +1502,11 @@ func parseContextOpenCodeSessionRef(sessionRef string) (string, string, error) {
 	return filepath.Clean(dbPath), sessionID, nil
 }
 
-func parseContextOpenCodeRole(messageData string) string {
-	var payload struct {
-		Role string `json:"role"`
+func contextTranscriptItemFromOpenCode(message opencodesqlite.Message) contextTranscriptItem {
+	return contextTranscriptItem{
+		Role: strings.ToLower(strings.TrimSpace(message.Role())),
+		Text: contextNormalizeTranscriptText(message.VisibleText()),
 	}
-	if err := json.Unmarshal([]byte(messageData), &payload); err != nil {
-		return ""
-	}
-	return payload.Role
-}
-
-func parseContextOpenCodeTextPart(partData string) string {
-	var payload struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(partData), &payload); err != nil || payload.Type != "text" {
-		return ""
-	}
-	return contextNormalizeTranscriptText(payload.Text)
 }
 
 func contextTranscriptItemFromRaw(role string, raw json.RawMessage) (contextTranscriptItem, bool) {

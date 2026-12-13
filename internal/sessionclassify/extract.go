@@ -671,96 +671,230 @@ func extractOpenCodeTranscript(ctx context.Context, sessionRef string) ([]Transc
 }
 
 func extractOpenCodeTranscriptItems(ctx context.Context, db *sql.DB, sessionID string, newest bool, limit int) ([]TranscriptItem, error) {
-	ordering := "ASC"
-	cteName := "first_messages"
-	if newest {
-		ordering = "DESC"
-		cteName = "recent_messages"
-	}
-
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		WITH %s AS (
-			SELECT id, time_created, data
-			FROM message
-			WHERE session_id = ?
-			ORDER BY time_created %s
-			LIMIT %d
-		)
-		SELECT rm.id, rm.time_created, rm.data, p.time_created, p.data
-		FROM %s rm
-		LEFT JOIN part p ON p.message_id = rm.id
-		ORDER BY rm.time_created ASC, p.time_created ASC
-	`, cteName, ordering, limit, cteName), sessionID)
+	messages, err := opencodesqlite.ReadMessages(ctx, db, sessionID, newest, limit)
 	if err != nil {
-		return nil, fmt.Errorf("query opencode transcript: %w", err)
-	}
-	defer rows.Close()
-
-	type messageEntry struct {
-		ID         string
-		Role       string
-		TextParts  []string
-		OtherParts []string
-	}
-
-	order := []string{}
-	entries := map[string]*messageEntry{}
-
-	for rows.Next() {
-		var (
-			messageID      string
-			messageCreated int64
-			messageData    string
-			partCreated    sql.NullInt64
-			partData       sql.NullString
-		)
-		if err := rows.Scan(&messageID, &messageCreated, &messageData, &partCreated, &partData); err != nil {
-			return nil, fmt.Errorf("scan opencode transcript: %w", err)
-		}
-
-		entry, ok := entries[messageID]
-		if !ok {
-			entry = &messageEntry{ID: messageID, Role: parseOpenCodeRole(messageData)}
-			entries[messageID] = entry
-			order = append(order, messageID)
-		}
-		if !partData.Valid {
-			continue
-		}
-		kind, text := parseOpenCodePartText(partData.String)
-		if text == "" {
-			continue
-		}
-		if kind == "text" {
-			entry.TextParts = append(entry.TextParts, text)
-		} else {
-			entry.OtherParts = append(entry.OtherParts, text)
-		}
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read opencode transcript: %w", err)
 	}
-
-	items := make([]TranscriptItem, 0, len(order))
-	for _, id := range order {
-		entry := entries[id]
-		parts := entry.OtherParts
-		if entry.Role == "assistant" && len(entry.TextParts) > 0 {
-			parts = entry.TextParts
-		} else if len(entry.TextParts) > 0 {
-			parts = append(append([]string(nil), entry.TextParts...), entry.OtherParts...)
+	items := make([]TranscriptItem, 0, len(messages))
+	for _, message := range messages {
+		role := ""
+		var textParts, otherParts []string
+		if message.Generation == opencodesqlite.GenerationV2 {
+			role, textParts, otherParts = parseOpenCodeV2Message(message)
+		} else {
+			role = parseOpenCodeRole(string(message.Data))
+			for _, partData := range message.Parts {
+				kind, text := parseOpenCodePartText(string(partData))
+				if text == "" {
+					continue
+				}
+				if kind == "text" {
+					textParts = append(textParts, text)
+				} else {
+					otherParts = append(otherParts, text)
+				}
+			}
+		}
+		parts := otherParts
+		if role == "assistant" && len(textParts) > 0 {
+			parts = textParts
+		} else if len(textParts) > 0 {
+			parts = append(append([]string(nil), textParts...), otherParts...)
 		}
 		text := sanitizeTranscriptText(strings.Join(parts, "\n\n"))
-		if entry.Role == "" || text == "" {
+		if role == "" || text == "" {
 			continue
 		}
 		items = append(items, TranscriptItem{
-			Role:    entry.Role,
+			Role:    role,
 			Text:    text,
-			Visible: entry.Role != "assistant" || len(entry.TextParts) > 0,
+			Visible: role != "assistant" || len(textParts) > 0,
 		})
 	}
 	return finalizeTranscript(items), nil
+}
+
+func parseOpenCodeV2Message(message opencodesqlite.Message) (string, []string, []string) {
+	var payload struct {
+		Text    string            `json:"text"`
+		Files   []json.RawMessage `json:"files"`
+		Content []json.RawMessage `json:"content"`
+		Summary string            `json:"summary"`
+		Reason  string            `json:"reason"`
+		Status  string            `json:"status"`
+		Command string            `json:"command"`
+		Output  string            `json:"output"`
+		Exit    *int              `json:"exit"`
+		Error   json.RawMessage   `json:"error"`
+	}
+	if json.Unmarshal(message.Data, &payload) != nil {
+		return "", nil, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(message.Type)) {
+	case "user":
+		textParts := []string{}
+		if text := sanitizeTranscriptText(payload.Text); text != "" {
+			textParts = append(textParts, text)
+		}
+		for _, raw := range payload.Files {
+			var file struct {
+				Filename string `json:"filename"`
+				Name     string `json:"name"`
+				Mime     string `json:"mime"`
+				Media    string `json:"mediaType"`
+			}
+			if json.Unmarshal(raw, &file) != nil {
+				continue
+			}
+			name := firstNonEmptyTranscriptValue(file.Filename, file.Name)
+			mime := firstNonEmptyTranscriptValue(file.Mime, file.Media)
+			switch {
+			case name != "" && mime != "":
+				textParts = append(textParts, fmt.Sprintf("Attached file: %s (%s)", name, mime))
+			case name != "":
+				textParts = append(textParts, "Attached file: "+name)
+			case mime != "":
+				textParts = append(textParts, "Attached file: "+mime)
+			}
+		}
+		return "user", textParts, nil
+	case "assistant":
+		content := payload.Content
+		if len(content) == 0 {
+			content = message.Parts
+		}
+		var textParts, otherParts []string
+		for _, raw := range content {
+			kind, text := parseOpenCodeV2ContentPart(raw)
+			if text == "" {
+				continue
+			}
+			if kind == "text" {
+				textParts = append(textParts, text)
+			} else {
+				otherParts = append(otherParts, text)
+			}
+		}
+		if len(textParts) == 0 && len(payload.Error) > 0 && string(payload.Error) != "null" {
+			if summary := openCodeV2ErrorSummary(payload.Error); summary != "" {
+				otherParts = append(otherParts, summary)
+			}
+		}
+		return "assistant", textParts, otherParts
+	case "compaction":
+		if strings.EqualFold(payload.Status, "failed") {
+			if summary := openCodeV2ErrorSummary(payload.Error); summary != "" {
+				return "assistant", nil, []string{"OpenCode compaction failed: " + summary}
+			}
+			return "assistant", nil, []string{"OpenCode compaction failed"}
+		}
+		if summary := sanitizeTranscriptText(payload.Summary); summary != "" {
+			return "assistant", nil, []string{"Compaction summary: " + summary}
+		}
+		return "assistant", nil, []string{"Session compacted"}
+	case "shell":
+		command := sanitizeTranscriptText(payload.Command)
+		output := sanitizeTranscriptText(payload.Output)
+		if command == "" && output == "" {
+			return "", nil, nil
+		}
+		text := "Shell command"
+		if command != "" {
+			text = "$ " + command
+		}
+		if output != "" {
+			text += "\n" + output
+		}
+		if payload.Exit != nil && *payload.Exit != 0 {
+			text += fmt.Sprintf("\nExit code %d", *payload.Exit)
+		}
+		return "assistant", nil, []string{text}
+	default:
+		return "", nil, nil
+	}
+}
+
+func parseOpenCodeV2ContentPart(raw json.RawMessage) (string, string) {
+	var part struct {
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		Name  string          `json:"name"`
+		State json.RawMessage `json:"state"`
+	}
+	if json.Unmarshal(raw, &part) != nil {
+		return "", ""
+	}
+	switch part.Type {
+	case "text":
+		return "text", sanitizeTranscriptText(part.Text)
+	case "reasoning":
+		text := sanitizeTranscriptText(part.Text)
+		if text == "" {
+			return "", ""
+		}
+		return "reasoning", "Reasoning: " + text
+	case "tool":
+		var state struct {
+			Status string          `json:"status"`
+			Title  string          `json:"title"`
+			Input  map[string]any  `json:"input"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(part.State, &state) != nil {
+			return "tool", "Tool " + sanitizeTranscriptText(part.Name)
+		}
+		values := []string{state.Title}
+		for _, key := range []string{"description", "command", "cmd", "path", "filePath", "pattern", "query"} {
+			if value, ok := state.Input[key]; ok {
+				values = append(values, fmt.Sprint(value))
+			}
+		}
+		name := sanitizeTranscriptText(part.Name)
+		status := sanitizeTranscriptText(state.Status)
+		detail := summarizeOpenCodeToolDetail(name, values...)
+		switch {
+		case name != "" && status != "" && detail != "":
+			return "tool", fmt.Sprintf("Tool %s %s: %s", name, status, detail)
+		case name != "" && status != "":
+			return "tool", fmt.Sprintf("Tool %s %s", name, status)
+		case name != "" && detail != "":
+			return "tool", fmt.Sprintf("Tool %s: %s", name, detail)
+		case name != "":
+			return "tool", "Tool " + name
+		default:
+			return "tool", "Tool activity"
+		}
+	default:
+		return "", ""
+	}
+}
+
+func openCodeV2ErrorSummary(raw json.RawMessage) string {
+	var decoded struct {
+		Name string `json:"name"`
+		Data struct {
+			Message    string `json:"message"`
+			StatusCode int    `json:"statusCode"`
+			Metadata   struct {
+				URL string `json:"url"`
+			} `json:"metadata"`
+		} `json:"data"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &decoded) != nil {
+		return ""
+	}
+	message := firstNonEmptyTranscriptValue(decoded.Data.Message, decoded.Message)
+	if decoded.Data.StatusCode > 0 {
+		message = firstNonEmptyTranscriptValue(message, fmt.Sprintf("HTTP %d", decoded.Data.StatusCode))
+	}
+	if message == "" {
+		message = sanitizeTranscriptText(decoded.Name)
+	}
+	if message == "" {
+		return ""
+	}
+	return "OpenCode error: " + message
 }
 
 func parseOpenCodeSessionRef(sessionRef string) (string, string, error) {

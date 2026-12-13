@@ -663,46 +663,8 @@ func (s *Store) indexChatSearchOpenCode(ctx context.Context, c *chatSearchCandid
 		}
 		dbs[dbPath] = db
 	}
-	rows, err := db.QueryContext(ctx, `
-		SELECT m.id, m.time_created, m.data, p.data
-		FROM message m
-		LEFT JOIN part p ON p.message_id = m.id
-		WHERE m.session_id = ?
-		ORDER BY m.time_created ASC, m.id ASC, p.time_created ASC
-	`, sessionID)
+	messages, err := opencodesqlite.ReadMessages(ctx, db, sessionID, false, 0)
 	if err != nil {
-		return false, err
-	}
-	type entry struct {
-		role  string
-		at    int64
-		parts []string
-	}
-	order := []string{}
-	entries := map[string]*entry{}
-	for rows.Next() {
-		var (
-			id, messageData string
-			createdAt       int64
-			partData        sql.NullString
-		)
-		if err := rows.Scan(&id, &createdAt, &messageData, &partData); err != nil {
-			rows.Close()
-			return false, err
-		}
-		e := entries[id]
-		if e == nil {
-			e = &entry{role: strings.ToLower(strings.TrimSpace(parseContextOpenCodeRole(messageData))), at: createdAt / 1000}
-			entries[id] = e
-			order = append(order, id)
-		}
-		if partData.Valid {
-			if text := parseContextOpenCodeTextPart(partData.String); text != "" {
-				e.parts = append(e.parts, text)
-			}
-		}
-	}
-	if err := rows.Close(); err != nil {
 		return false, err
 	}
 
@@ -714,12 +676,12 @@ func (s *Store) indexChatSearchOpenCode(ctx context.Context, c *chatSearchCandid
 	c.LastMessageAt = 0
 	c.MessageCount = 0
 	w := &chatSearchWriter{s: s, c: c, report: report, reset: true}
-	for _, id := range order {
-		e := entries[id]
-		if !contextAllowedTranscriptRole(e.role) {
+	for _, message := range messages {
+		role := strings.ToLower(strings.TrimSpace(message.Role()))
+		if !contextAllowedTranscriptRole(role) {
 			continue
 		}
-		w.add(e.role, strings.Join(e.parts, "\n\n"), e.at)
+		w.add(role, contextNormalizeTranscriptText(message.VisibleText()), message.TimeCreated/1000)
 	}
 	if err := w.flush(ctx, 0, changeKey, true); err != nil {
 		return false, err

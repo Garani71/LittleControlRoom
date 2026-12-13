@@ -10,13 +10,25 @@ import (
 )
 
 func TestOpenCodeStartupDiagnostics(t *testing.T) {
-	for _, mode := range []string{"exit", "stdout", "tail", "scanner", "timeout", "ready"} {
+	for _, mode := range []string{"exit", "stdout", "tail", "scanner", "timeout", "ready", "v2_ready"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestOpenCodeStartupHelperProcess$")
 			cmd.Env = append(os.Environ(), "LCROOM_OPENCODE_STARTUP_HELPER="+mode)
 			timeout := 5 * time.Second
 			if mode == "timeout" {
 				timeout = time.Second
+			}
+			if mode == "v2_ready" {
+				url, password, v2, exited, err := startOpenCodeServerCommandWithAuth(cmd, timeout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if url != "http://127.0.0.1:45678" || password != "startup-secret" || !v2 {
+					t.Fatalf("v2 startup = (%q, password set=%t, v2=%t)", url, password != "", v2)
+				}
+				_ = cmd.Process.Kill()
+				<-exited
+				return
 			}
 			url, exited, err := startOpenCodeServerCommand(cmd, timeout)
 			if mode == "ready" {
@@ -61,6 +73,12 @@ func TestOpenCodeStartupHelperProcess(t *testing.T) {
 	}
 	if mode == "ready" {
 		fmt.Fprintln(os.Stdout, openCodeListeningPrefix+"http://127.0.0.1:12345/")
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	if mode == "v2_ready" {
+		fmt.Fprintln(os.Stdout, "server password startup-secret")
+		fmt.Fprintln(os.Stdout, "server listening on http://127.0.0.1:45678/")
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}

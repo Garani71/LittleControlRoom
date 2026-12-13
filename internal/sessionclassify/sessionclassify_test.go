@@ -349,6 +349,37 @@ func TestExtractSnapshotOpenCodePrefersVisibleAssistantTextOverPlanningParts(t *
 	}
 }
 
+func TestExtractSnapshotOpenCodeV2Transcript(t *testing.T) {
+	t.Parallel()
+
+	dbPath := filepath.Join(t.TempDir(), "opencode-v2.db")
+	if err := seedOpenCodeV2TranscriptFixture(dbPath); err != nil {
+		t.Fatalf("seed v2 opencode fixture: %v", err)
+	}
+	snapshot, err := ExtractSnapshot(context.Background(), model.SessionClassification{
+		SessionID:       "ses_v2",
+		ProjectPath:     "/tmp/opencode-v2-demo",
+		SessionFile:     dbPath + "#session:ses_v2",
+		SessionFormat:   "opencode_db",
+		SourceUpdatedAt: time.Now(),
+	}, model.SessionEvidence{}, GitStatusSnapshot{})
+	if err != nil {
+		t.Fatalf("extract v2 snapshot: %v", err)
+	}
+	if len(snapshot.Transcript) != 2 {
+		t.Fatalf("transcript = %#v, want user and assistant messages", snapshot.Transcript)
+	}
+	if got := snapshot.Transcript[0]; got.Role != "user" || !strings.Contains(got.Text, "Check the v2 transcript reader.") || !strings.Contains(got.Text, "Attached file: screenshot.png (image/png)") {
+		t.Fatalf("v2 user message = %#v", got)
+	}
+	if got := snapshot.Transcript[1]; got.Role != "assistant" || !strings.Contains(got.Text, "The v2 transcript is readable.") {
+		t.Fatalf("v2 assistant message = %#v", got)
+	}
+	if strings.Contains(snapshot.Transcript[1].Text, "hidden planning") || strings.Contains(snapshot.Transcript[1].Text, "tool-call-noise") {
+		t.Fatalf("visible v2 assistant answer included hidden content: %q", snapshot.Transcript[1].Text)
+	}
+}
+
 func TestExtractSnapshotLCAgentJSONL(t *testing.T) {
 	t.Parallel()
 
@@ -1856,6 +1887,45 @@ func seedOpenCodeVisibleTextFixture(dbPath string) error {
 			('part_assistant_plan_finish', 'msg_assistant_plan', 'ses_visible', 2003, '{"type":"step-finish","reason":"tool-calls"}'),
 			('part_assistant_reply_text', 'msg_assistant_reply', 'ses_visible', 3001, '{"type":"text","text":"Committed the fix and pushed it to origin/master."}'),
 			('part_assistant_reply_finish', 'msg_assistant_reply', 'ses_visible', 3002, '{"type":"step-finish","reason":"stop"}');
+	`)
+	return err
+}
+
+func seedOpenCodeV2TranscriptFixture(dbPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`
+		CREATE TABLE session_v2 (
+			id TEXT PRIMARY KEY, project_id TEXT, directory TEXT NOT NULL,
+			time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+			time_archived INTEGER
+		);
+		CREATE TABLE session_message (
+			id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+			seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
+			time_updated INTEGER NOT NULL, data TEXT NOT NULL
+		);
+		CREATE TABLE session_part (
+			message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+			type TEXT NOT NULL, time_created INTEGER NOT NULL,
+			time_updated INTEGER NOT NULL, data TEXT NOT NULL
+		);
+		INSERT INTO session_v2 VALUES ('ses_v2', 'p', '/tmp/opencode-v2-demo', 1000, 4000, NULL);
+		INSERT INTO session_message VALUES
+			('msg_user', 'ses_v2', 'user', 1, 1000, 1100, '{"text":"Check the v2 transcript reader.","files":[{"type":"file","mime":"image/png","filename":"screenshot.png","url":"data:image/png;base64,AAA"}]}'),
+			('msg_assistant', 'ses_v2', 'assistant', 2, 2000, 4000, '{"agent":"build","model":{"providerID":"strata","id":"code-v2"},"content":[{"type":"reasoning","text":"hidden planning detail"},{"type":"tool","name":"bash","state":{"status":"completed","input":{"command":"echo tool-call-noise"}}},{"type":"text","text":"The v2 transcript is readable."}]}');
+		INSERT INTO session_part VALUES
+			('msg_user', 'ses_v2', 0, 'text', 1000, 1100, '{"type":"text","text":"Check the v2 transcript reader."}'),
+			('msg_assistant', 'ses_v2', 0, 'reasoning', 2000, 2100, '{"type":"reasoning","text":"hidden planning detail"}'),
+			('msg_assistant', 'ses_v2', 1, 'tool', 2100, 2200, '{"type":"tool","name":"bash","state":{"status":"completed","input":{"command":"echo tool-call-noise"}}}'),
+			('msg_assistant', 'ses_v2', 2, 'text', 2200, 4000, '{"type":"text","text":"The v2 transcript is readable."}');
 	`)
 	return err
 }
