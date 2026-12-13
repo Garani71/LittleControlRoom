@@ -42,7 +42,17 @@ func (d *Detector) Detect(ctx context.Context, scope scanner.PathScope) (map[str
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx, `
+	var v1, v2 int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'session'").Scan(&v1); err != nil {
+		return nil, err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").Scan(&v2); err != nil {
+		return nil, err
+	}
+	if v1 == 0 && v2 == 0 {
+		return nil, fmt.Errorf("unsupported OpenCode database schema: no session table")
+	}
+	query := `
 		SELECT
 			s.id,
 			s.directory,
@@ -54,7 +64,20 @@ func (d *Detector) Detect(ctx context.Context, scope scanner.PathScope) (map[str
 			COALESCE((SELECT MAX(pt.time_updated) FROM part pt WHERE pt.session_id = s.id), 0)
 		FROM session s
 		LEFT JOIN project p ON p.id = s.project_id
-	`)
+	`
+	v2Query := `
+		SELECT s.id, s.directory, p.worktree, s.time_created, s.time_updated, s.time_archived,
+			COALESCE((SELECT MAX(m.time_updated) FROM session_message m WHERE m.session_id = s.id), 0),
+			COALESCE((SELECT MAX(pt.time_updated) FROM session_part pt WHERE pt.session_id = s.id), 0)
+		FROM session_v2 s
+		LEFT JOIN project p ON p.id = s.project_id
+	`
+	if v1 == 0 {
+		query = v2Query
+	} else if v2 != 0 {
+		query += " WHERE NOT EXISTS (SELECT 1 FROM session_v2 v2 WHERE v2.id = s.id) UNION ALL " + v2Query
+	}
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
