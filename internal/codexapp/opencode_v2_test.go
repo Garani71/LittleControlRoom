@@ -110,6 +110,85 @@ func TestOpenCodeV2ReadSessionMessagesHandlesCursorAndNormalizesParts(t *testing
 	}
 }
 
+func TestOpenCodeV2TextEventsUseAssistantMessageIDAndOrdinal(t *testing.T) {
+	session := &openCodeSession{
+		apiV2: true, sessionID: "ses_1", notify: func() {},
+		entryIndex: make(map[string]int), messageRole: make(map[string]string),
+		partKind: make(map[string]TranscriptKind), partType: make(map[string]string),
+	}
+	session.handleEventData(`{"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","ordinal":0,"delta":"Hello "}}`)
+	session.handleEventData(`{"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","ordinal":0,"delta":"world."}}`)
+	session.handleEventData(`{"type":"session.text.ended","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","ordinal":0,"text":"Hello world."}}`)
+
+	if len(session.entries) != 1 {
+		t.Fatalf("live text entries = %#v, want one merged text item", session.entries)
+	}
+	entry := session.entries[0]
+	if entry.ItemID != "msg_assistant:text:0" || entry.Kind != TranscriptAgent || entry.Text != "Hello world." {
+		t.Fatalf("live text entry = %#v", entry)
+	}
+
+	messages := normalizeOpenCodeV2Messages([]openCodeV2Message{{
+		ID: "msg_assistant", SessionID: "ses_1", Type: "assistant",
+		Content: []json.RawMessage{json.RawMessage(`{"type":"reasoning","text":"thinking"}`), json.RawMessage(`{"type":"text","text":"Hello world."}`)},
+	}})
+	var part struct {
+		ID string `json:"id"`
+	}
+	if len(messages) != 1 || len(messages[0].Parts) != 2 || json.Unmarshal(messages[0].Parts[1], &part) != nil {
+		t.Fatalf("normalized v2 assistant message = %#v", messages)
+	}
+	if part.ID != entry.ItemID {
+		t.Fatalf("refreshed text part ID = %q, want live ID %q", part.ID, entry.ItemID)
+	}
+}
+
+func TestOpenCodeV2ToolEventsTrackLiveActivity(t *testing.T) {
+	session := &openCodeSession{
+		apiV2: true, sessionID: "ses_1", notify: func() {},
+		entryIndex: make(map[string]int), messageRole: make(map[string]string),
+		partKind: make(map[string]TranscriptKind), partType: make(map[string]string),
+		v2ToolActivity: make(map[string]openCodeV2ToolActivity),
+	}
+	session.handleEventData(`{"type":"session.tool.input.started","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","name":"shell"}}`)
+	if got := openCodeV2EntryText(session, "call_shell"); got != "Tool shell streaming" {
+		t.Fatalf("tool input started text = %q", got)
+	}
+	session.handleEventData(`{"type":"session.tool.input.delta","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","delta":"{\\"command\\":\\"go test ./...\\"}"}}`)
+	session.handleEventData(`{"type":"session.tool.input.ended","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","text":"{\"command\":\"go test ./...\"}"}}`)
+	if got := openCodeV2EntryText(session, "call_shell"); got != "Tool shell streaming: go test ./..." {
+		t.Fatalf("tool input ended text = %q", got)
+	}
+	session.handleEventData(`{"type":"session.tool.called","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","input":{"command":"go test ./..."},"executed":true}}`)
+	if got := openCodeV2EntryText(session, "call_shell"); got != "Tool shell running: go test ./..." {
+		t.Fatalf("tool called text = %q", got)
+	}
+	session.handleEventData(`{"type":"session.tool.progress","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","metadata":{"title":"Checking the project"}}}`)
+	if got := openCodeV2EntryText(session, "call_shell"); got != "Tool shell running: Checking the project" {
+		t.Fatalf("tool progress text = %q", got)
+	}
+	session.handleEventData(`{"type":"session.tool.success","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_shell","content":[{"type":"text","text":"all checks passed"}],"metadata":{"title":"Run checks"},"executed":true}}`)
+	if got := openCodeV2EntryText(session, "call_shell"); got != "Tool shell completed: Run checks" {
+		t.Fatalf("tool success text = %q", got)
+	}
+
+	session.handleEventData(`{"type":"session.tool.input.started","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_read","name":"read"}}`)
+	session.handleEventData(`{"type":"session.tool.called","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_read","input":{"filePath":"/workspace/missing.go"},"executed":true}}`)
+	session.handleEventData(`{"type":"session.tool.failed","data":{"sessionID":"ses_1","assistantMessageID":"msg_assistant","id":"call_read","error":{"name":"ToolError","message":"file not found"},"executed":true}}`)
+	if got := openCodeV2EntryText(session, "call_read"); got != "Tool read error: file not found" {
+		t.Fatalf("tool failed text = %q", got)
+	}
+}
+
+func openCodeV2EntryText(session *openCodeSession, itemID string) string {
+	for _, entry := range session.entries {
+		if entry.ItemID == itemID {
+			return entry.Text
+		}
+	}
+	return ""
+}
+
 func TestOpenCodeV2SubmitSelectsModelAndAgentBeforePrompt(t *testing.T) {
 	imagePath := filepath.Join(t.TempDir(), "capture.png")
 	if err := os.WriteFile(imagePath, []byte("png-data"), 0o600); err != nil {

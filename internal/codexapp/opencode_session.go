@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +94,7 @@ type openCodeSession struct {
 	messageRole        map[string]string
 	partKind           map[string]TranscriptKind
 	partType           map[string]string
+	v2ToolActivity     map[string]openCodeV2ToolActivity
 	modelOptions       []ModelOption
 	modelOptionsByKey  map[string]ModelOption
 	pendingApproval    *ApprovalRequest
@@ -236,6 +239,28 @@ type openCodeEventPartDelta struct {
 	Delta     string `json:"delta"`
 }
 
+type openCodeV2EventPayload struct {
+	SessionID          string          `json:"sessionID"`
+	AssistantMessageID string          `json:"assistantMessageID"`
+	MessageID          string          `json:"messageID"`
+	PartID             string          `json:"partID"`
+	Ordinal            int             `json:"ordinal"`
+	ID                 string          `json:"id"`
+	CallID             string          `json:"callID"`
+	Name               string          `json:"name"`
+	Field              string          `json:"field"`
+	Delta              string          `json:"delta"`
+	Text               string          `json:"text"`
+	Input              json.RawMessage `json:"input"`
+	Executed           bool            `json:"executed"`
+	Content            json.RawMessage `json:"content"`
+	Metadata           json.RawMessage `json:"metadata"`
+	Error              json.RawMessage `json:"error"`
+	Status             json.RawMessage `json:"status"`
+	Part               json.RawMessage `json:"part"`
+	Form               openCodeV2Form  `json:"form"`
+}
+
 type openCodeEventSessionStatus struct {
 	SessionID string         `json:"sessionID"`
 	Status    openCodeStatus `json:"status"`
@@ -350,6 +375,14 @@ type openCodeV2Form struct {
 	} `json:"questions"`
 }
 
+type openCodeV2ToolActivity struct {
+	MessageID string
+	Name      string
+	Status    string
+	Input     json.RawMessage
+	Title     string
+}
+
 func newOpenCodeHTTPClient() *http.Client {
 	// Use per-request contexts for RPC deadlines and leave the shared client
 	// without a global timeout so the long-lived SSE event stream can stay open.
@@ -380,6 +413,7 @@ func newOpenCodeSession(req LaunchRequest, notify func()) (Session, error) {
 		messageRole:              make(map[string]string),
 		partKind:                 make(map[string]TranscriptKind),
 		partType:                 make(map[string]string),
+		v2ToolActivity:           make(map[string]openCodeV2ToolActivity),
 		modelOptionsByKey:        make(map[string]ModelOption),
 		status:                   "Starting OpenCode server...",
 		lastActivityAt:           time.Now(),
@@ -1227,17 +1261,28 @@ func normalizeOpenCodeV2Messages(messages []openCodeV2Message) []openCodeMessage
 			Error:      message.Error,
 		}
 		parts := make([]json.RawMessage, 0, len(message.Content)+len(message.Files)+1)
+		ordinals := make(map[string]int)
+		appendPart := func(part json.RawMessage) {
+			var header struct {
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal(part, &header)
+			partType := strings.ToLower(strings.TrimSpace(header.Type))
+			ordinal := ordinals[partType]
+			ordinals[partType]++
+			parts = append(parts, normalizeOpenCodeV2Part(part, message.SessionID, message.ID, ordinal))
+		}
 		if strings.EqualFold(strings.TrimSpace(message.Type), "user") {
 			if strings.TrimSpace(message.Text) != "" {
 				raw, _ := json.Marshal(map[string]string{"type": "text", "text": message.Text})
-				parts = append(parts, raw)
+				appendPart(raw)
 			}
 			for _, file := range message.Files {
-				parts = append(parts, normalizeOpenCodeV2Part(file, message.SessionID, message.ID, len(parts)))
+				appendPart(file)
 			}
 		} else {
 			for _, part := range message.Content {
-				parts = append(parts, normalizeOpenCodeV2Part(part, message.SessionID, message.ID, len(parts)))
+				appendPart(part)
 			}
 		}
 		out = append(out, openCodeMessage{Info: info, Parts: parts})
@@ -1255,7 +1300,7 @@ func normalizeOpenCodeV2Part(raw json.RawMessage, sessionID, messageID string, o
 	_ = json.Unmarshal(part["name"], &name)
 	_ = json.Unmarshal(part["id"], &id)
 	if id == "" {
-		id = fmt.Sprintf("%s:%d", messageID, ordinal)
+		id = openCodeV2TranscriptPartID(messageID, partType, ordinal)
 	}
 	part["id"], _ = json.Marshal(id)
 	part["sessionID"], _ = json.Marshal(sessionID)
@@ -1269,6 +1314,15 @@ func normalizeOpenCodeV2Part(raw json.RawMessage, sessionID, messageID string, o
 		return raw
 	}
 	return encoded
+}
+
+func openCodeV2TranscriptPartID(messageID, partType string, ordinal int) string {
+	messageID = strings.TrimSpace(messageID)
+	partType = strings.ToLower(strings.TrimSpace(partType))
+	if partType == "text" || partType == "reasoning" {
+		return fmt.Sprintf("%s:%s:%d", messageID, partType, ordinal)
+	}
+	return fmt.Sprintf("%s:%d", messageID, ordinal)
 }
 
 func (s *openCodeSession) loadDefaultAgent(ctx context.Context) error {
@@ -2100,16 +2154,7 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 	if len(raw) == 0 {
 		raw = event.Properties
 	}
-	var payload struct {
-		SessionID string          `json:"sessionID"`
-		MessageID string          `json:"messageID"`
-		PartID    string          `json:"partID"`
-		Field     string          `json:"field"`
-		Delta     string          `json:"delta"`
-		Status    json.RawMessage `json:"status"`
-		Part      json.RawMessage `json:"part"`
-		Form      openCodeV2Form  `json:"form"`
-	}
+	var payload openCodeV2EventPayload
 	if json.Unmarshal(raw, &payload) != nil {
 		return
 	}
@@ -2122,22 +2167,35 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 	switch event.Type {
 	case "server.connected", "server.heartbeat", "file.watcher.updated", "session.reasoning.delta":
 		return
-	case "session.text.delta":
-		if !strings.EqualFold(strings.TrimSpace(payload.Field), "text") && payload.Field != "" {
-			return
-		}
-		if strings.TrimSpace(payload.PartID) == "" || payload.Delta == "" {
-			return
-		}
+	case "session.execution.started":
 		s.mu.Lock()
 		s.touchBusyLocked()
-		if payload.MessageID != "" {
-			s.messageRole[payload.MessageID] = "assistant"
+		if s.activeTurnID == "" {
+			s.activeTurnID = s.sessionID
 		}
-		s.partKind[payload.PartID] = TranscriptAgent
-		s.appendDeltaToItemLocked(payload.PartID, TranscriptAgent, payload.Delta)
+		s.status = "OpenCode is working..."
 		s.mu.Unlock()
 		s.notify()
+	case "session.text.delta", "session.text.ended":
+		messageID := firstNonEmpty(strings.TrimSpace(payload.AssistantMessageID), strings.TrimSpace(payload.MessageID))
+		if messageID == "" {
+			return
+		}
+		itemID := openCodeV2TranscriptPartID(messageID, "text", payload.Ordinal)
+		s.mu.Lock()
+		s.touchBusyLocked()
+		s.messageRole[messageID] = "assistant"
+		if event.Type == "session.text.delta" {
+			s.partKind[itemID] = TranscriptAgent
+			s.appendDeltaToItemLocked(itemID, TranscriptAgent, payload.Delta)
+		} else {
+			s.mergeHistoryItemLocked(itemID, TranscriptAgent, payload.Text)
+		}
+		s.mu.Unlock()
+		s.notify()
+	case "session.tool.input.started", "session.tool.input.delta", "session.tool.input.ended",
+		"session.tool.called", "session.tool.progress", "session.tool.success", "session.tool.failed":
+		s.applyOpenCodeV2ToolEvent(event.Type, payload)
 	case "session.tool.updated", "session.part.updated":
 		if len(payload.Part) == 0 {
 			_ = s.refreshSessionState(context.Background(), false)
@@ -2182,7 +2240,8 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 				s.notify()
 			}
 		}
-	case "session.idle", "session.execution.completed", "session.execution.failed":
+	case "session.idle", "session.execution.completed", "session.execution.succeeded",
+		"session.execution.failed", "session.execution.interrupted":
 		if payload.SessionID == "" || strings.TrimSpace(payload.SessionID) == s.sessionID {
 			_ = s.refreshSessionState(context.Background(), false)
 		}
@@ -2204,6 +2263,141 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 	case "session.message.updated", "message.updated":
 		_ = s.refreshSessionState(context.Background(), false)
 	}
+}
+
+func (s *openCodeSession) applyOpenCodeV2ToolEvent(eventType string, payload openCodeV2EventPayload) {
+	callID := firstNonEmpty(strings.TrimSpace(payload.ID), strings.TrimSpace(payload.CallID))
+	messageID := strings.TrimSpace(payload.AssistantMessageID)
+	if callID == "" || messageID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.v2ToolActivity == nil {
+		s.v2ToolActivity = make(map[string]openCodeV2ToolActivity)
+	}
+	activity := s.v2ToolActivity[callID]
+	activity.MessageID = messageID
+	if name := strings.TrimSpace(payload.Name); name != "" {
+		activity.Name = name
+	}
+	switch eventType {
+	case "session.tool.input.started":
+		activity.Status = "streaming"
+		activity.Input = json.RawMessage(`{}`)
+		activity.Title = ""
+	case "session.tool.input.delta":
+		s.v2ToolActivity[callID] = activity
+		s.touchBusyLocked()
+		s.mu.Unlock()
+		return
+	case "session.tool.input.ended":
+		var input map[string]json.RawMessage
+		if json.Unmarshal([]byte(payload.Text), &input) == nil && input != nil {
+			activity.Input, _ = json.Marshal(input)
+		}
+	case "session.tool.called":
+		activity.Status = "running"
+		if len(payload.Input) > 0 && json.Valid(payload.Input) {
+			activity.Input = append(json.RawMessage(nil), payload.Input...)
+		}
+	case "session.tool.progress":
+		activity.Status = "running"
+		if title := openCodeV2ToolMetadataTitle(payload.Metadata); title != "" {
+			activity.Title = title
+		}
+	case "session.tool.success":
+		activity.Status = "completed"
+		if title := openCodeV2ToolMetadataTitle(payload.Metadata); title != "" {
+			activity.Title = title
+		}
+	case "session.tool.failed":
+		activity.Status = "error"
+		if title := openCodeV2ToolErrorSummary(payload.Error); title != "" {
+			activity.Title = title
+		} else if title := openCodeV2ToolMetadataTitle(payload.Metadata); title != "" {
+			activity.Title = title
+		}
+	}
+	if activity.Status == "" {
+		activity.Status = "streaming"
+	}
+	if len(activity.Input) == 0 || !json.Valid(activity.Input) {
+		activity.Input = json.RawMessage(`{}`)
+	}
+	s.v2ToolActivity[callID] = activity
+	s.touchBusyLocked()
+	s.messageRole[messageID] = "assistant"
+	part := openCodeV2LiveToolPart(s.sessionID, callID, activity, eventType == "session.tool.failed", payload.Content)
+	s.applyPartLocked("assistant", part, true)
+	s.mu.Unlock()
+	s.notify()
+}
+
+func openCodeV2LiveToolPart(sessionID, callID string, activity openCodeV2ToolActivity, failed bool, content json.RawMessage) json.RawMessage {
+	state := map[string]any{
+		"status":  activity.Status,
+		"input":   activity.Input,
+		"title":   activity.Title,
+		"output":  openCodeV2ToolContentText(content),
+		"isError": failed,
+	}
+	part := map[string]any{
+		"id":        callID,
+		"sessionID": sessionID,
+		"messageID": activity.MessageID,
+		"type":      "tool",
+		"tool":      activity.Name,
+		"state":     state,
+	}
+	encoded, err := json.Marshal(part)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+func openCodeV2ToolMetadataTitle(raw json.RawMessage) string {
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(raw, &metadata) != nil {
+		return ""
+	}
+	for _, key := range []string{"title", "summary", "description"} {
+		var value string
+		if json.Unmarshal(metadata[key], &value) == nil && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func openCodeV2ToolErrorSummary(raw json.RawMessage) string {
+	var errorInfo struct {
+		Message string `json:"message"`
+		Data    struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &errorInfo) != nil {
+		return ""
+	}
+	return firstNonEmpty(strings.TrimSpace(errorInfo.Message), strings.TrimSpace(errorInfo.Data.Message))
+}
+
+func openCodeV2ToolContentText(raw json.RawMessage) string {
+	var content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &content) != nil {
+		return ""
+	}
+	texts := make([]string, 0, len(content))
+	for _, item := range content {
+		if strings.EqualFold(strings.TrimSpace(item.Type), "text") && strings.TrimSpace(item.Text) != "" {
+			texts = append(texts, strings.TrimSpace(item.Text))
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 func (s *openCodeSession) waitForExit(exited <-chan error) {
@@ -2773,6 +2967,10 @@ func startOpenCodeServerCommand(cmd *exec.Cmd, timeout time.Duration) (string, <
 }
 
 func startOpenCodeServerCommandWithAuth(cmd *exec.Cmd, timeout time.Duration) (string, string, bool, <-chan error, error) {
+	password, err := ensureOpenCodeServerPassword(cmd)
+	if err != nil {
+		return "", "", false, nil, err
+	}
 	stdout, stderr, err := startWithOwnedOutputPipes(cmd)
 	if err != nil {
 		return "", "", false, nil, err
@@ -2780,7 +2978,6 @@ func startOpenCodeServerCommandWithAuth(cmd *exec.Cmd, timeout time.Duration) (s
 
 	var stderrMu sync.Mutex
 	var stderrTail bytes.Buffer
-	password := openCodeServerPasswordFromEnv(cmd.Env)
 	withStderr := func(err error) error {
 		stderrMu.Lock()
 		detail := strings.TrimSpace(stderrTail.String())
@@ -2876,6 +3073,30 @@ func startOpenCodeServerCommandWithAuth(cmd *exec.Cmd, timeout time.Duration) (s
 	}
 }
 
+func ensureOpenCodeServerPassword(cmd *exec.Cmd) (string, error) {
+	if cmd == nil {
+		return "", errors.New("opencode server command is nil")
+	}
+	password := openCodeServerPasswordFromEnv(cmd.Env)
+	if password == "" {
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return "", fmt.Errorf("generate opencode server password: %w", err)
+		}
+		password = hex.EncodeToString(secret[:])
+	}
+	// Set the legacy variable explicitly. OpenCode v1 reads it, and v2.2.3
+	// continues to accept it alongside OPENCODE_PASSWORD. Doing this before
+	// launch means readiness never depends on winning a race with the server's
+	// later "server password" output line.
+	env := cmd.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = withEnvOverride(env, "OPENCODE_SERVER_PASSWORD", password)
+	return password, nil
+}
+
 func openCodeReadyLine(line string) (string, bool, bool) {
 	if strings.HasPrefix(line, openCodeListeningPrefix) {
 		return strings.TrimSpace(strings.TrimPrefix(line, openCodeListeningPrefix)), false, true
@@ -2908,7 +3129,9 @@ func openCodeServerPasswordFromEnv(env []string) string {
 		prefix := key + "="
 		for _, entry := range env {
 			if strings.HasPrefix(entry, prefix) {
-				return strings.TrimSpace(strings.TrimPrefix(entry, prefix))
+				if value := strings.TrimSpace(strings.TrimPrefix(entry, prefix)); value != "" {
+					return value
+				}
 			}
 		}
 	}

@@ -10,20 +10,34 @@ import (
 )
 
 func TestOpenCodeStartupDiagnostics(t *testing.T) {
-	for _, mode := range []string{"exit", "stdout", "tail", "scanner", "timeout", "ready", "v2_ready"} {
+	for _, mode := range []string{"exit", "stdout", "tail", "scanner", "timeout", "ready", "v2_ready", "v2_delayed_password"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestOpenCodeStartupHelperProcess$")
 			cmd.Env = append(os.Environ(), "LCROOM_OPENCODE_STARTUP_HELPER="+mode)
+			if mode == "v2_ready" {
+				cmd.Env = withEnvOverride(cmd.Env, "OPENCODE_PASSWORD", "startup-secret")
+			}
+			if mode == "v2_delayed_password" {
+				cmd.Env = withEnvOverride(cmd.Env, "OPENCODE_PASSWORD", "")
+				cmd.Env = withEnvOverride(cmd.Env, "OPENCODE_SERVER_PASSWORD", "")
+			}
 			timeout := 5 * time.Second
 			if mode == "timeout" {
 				timeout = time.Second
 			}
-			if mode == "v2_ready" {
+			if mode == "v2_ready" || mode == "v2_delayed_password" {
 				url, password, v2, exited, err := startOpenCodeServerCommandWithAuth(cmd, timeout)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if url != "http://127.0.0.1:45678" || password != "startup-secret" || !v2 {
+				wantPassword := "startup-secret"
+				if mode == "v2_delayed_password" {
+					wantPassword = openCodeServerPasswordFromEnv(cmd.Env)
+					if wantPassword == "" {
+						t.Fatal("startup did not inject a password before launching the server")
+					}
+				}
+				if url != "http://127.0.0.1:45678" || password != wantPassword || !v2 {
 					t.Fatalf("v2 startup = (%q, password set=%t, v2=%t)", url, password != "", v2)
 				}
 				_ = cmd.Process.Kill()
@@ -79,6 +93,13 @@ func TestOpenCodeStartupHelperProcess(t *testing.T) {
 	if mode == "v2_ready" {
 		fmt.Fprintln(os.Stdout, "server password startup-secret")
 		fmt.Fprintln(os.Stdout, "server listening on http://127.0.0.1:45678/")
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	if mode == "v2_delayed_password" {
+		fmt.Fprintln(os.Stdout, "server listening on http://127.0.0.1:45678/")
+		time.Sleep(time.Second)
+		fmt.Fprintln(os.Stdout, "server password "+os.Getenv("OPENCODE_SERVER_PASSWORD"))
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
