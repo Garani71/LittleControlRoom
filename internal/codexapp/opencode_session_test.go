@@ -1389,6 +1389,128 @@ func TestOpenCodeSessionRefreshBusyKeepsExistingBusySince(t *testing.T) {
 	}
 }
 
+func TestOpenCodeV2RefreshIdleClearsWorkingStatus(t *testing.T) {
+	session := newTestOpenCodeV2SessionForRefresh(t, http.StatusOK, `{"data":{}}`)
+	session.busy = true
+	session.busySince = time.Now().Add(-time.Minute)
+	session.lastBusyActivityAt = session.busySince
+	session.activeTurnID = "ses_test"
+	session.status = "OpenCode is working..."
+
+	if err := session.refreshSessionState(context.Background(), false); err != nil {
+		t.Fatalf("refreshSessionState() error = %v", err)
+	}
+	snapshot := session.Snapshot()
+	if snapshot.Busy || snapshot.BusyExternal || snapshot.ActiveTurnID != "" {
+		t.Fatalf("refresh snapshot = busy:%v external:%v turn:%q, want fully idle", snapshot.Busy, snapshot.BusyExternal, snapshot.ActiveTurnID)
+	}
+	if snapshot.Status != "Turn completed" {
+		t.Fatalf("refresh status = %q, want %q", snapshot.Status, "Turn completed")
+	}
+}
+
+func TestOpenCodeV2RefreshUnavailableStatusPreservesBusyState(t *testing.T) {
+	session := newTestOpenCodeV2SessionForRefresh(t, http.StatusServiceUnavailable, "temporarily unavailable")
+	session.busy = true
+	session.busySince = time.Now().Add(-time.Minute)
+	session.lastBusyActivityAt = session.busySince
+	session.activeTurnID = "ses_test"
+	session.status = "OpenCode is working..."
+
+	if err := session.refreshSessionState(context.Background(), false); err != nil {
+		t.Fatalf("refreshSessionState() error = %v", err)
+	}
+	snapshot := session.Snapshot()
+	if !snapshot.Busy || snapshot.BusyExternal || snapshot.ActiveTurnID != "ses_test" {
+		t.Fatalf("refresh snapshot = busy:%v external:%v turn:%q, want existing running state preserved", snapshot.Busy, snapshot.BusyExternal, snapshot.ActiveTurnID)
+	}
+	if snapshot.Status != "OpenCode is working..." {
+		t.Fatalf("refresh status = %q, want existing working status preserved", snapshot.Status)
+	}
+}
+
+func TestOpenCodeV2ExecutionTerminalEventsFinishBusyState(t *testing.T) {
+	tests := []struct {
+		name       string
+		event      string
+		wantStatus string
+		wantError  string
+	}{
+		{
+			name:       "succeeded",
+			event:      `{"type":"session.execution.succeeded","data":{"sessionID":"ses_test"}}`,
+			wantStatus: "Turn completed",
+		},
+		{
+			name:       "failed",
+			event:      `{"type":"session.execution.failed","data":{"sessionID":"ses_test","error":{"name":"ProviderError","data":{"message":"provider rejected request"}}}}`,
+			wantStatus: "OpenCode execution failed: provider rejected request",
+			wantError:  "OpenCode execution failed: provider rejected request",
+		},
+		{
+			name:       "interrupted",
+			event:      `{"type":"session.execution.interrupted","data":{"sessionID":"ses_test","reason":"user stopped"}}`,
+			wantStatus: "OpenCode turn interrupted: user stopped",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// The event is authoritative even if the active endpoint still shows
+			// the session as busy while the server is catching up.
+			session := newTestOpenCodeV2SessionForRefresh(t, http.StatusOK, `{"data":{"ses_test":{"type":"busy"}}}`)
+			session.busy = true
+			session.busySince = time.Now().Add(-time.Minute)
+			session.lastBusyActivityAt = session.busySince
+			session.activeTurnID = "ses_test"
+			session.status = "OpenCode is working..."
+
+			session.handleEventData(test.event)
+			snapshot := session.Snapshot()
+			if snapshot.Busy || snapshot.BusyExternal || snapshot.ActiveTurnID != "" {
+				t.Fatalf("terminal snapshot = busy:%v external:%v turn:%q, want fully idle", snapshot.Busy, snapshot.BusyExternal, snapshot.ActiveTurnID)
+			}
+			if snapshot.Status != test.wantStatus {
+				t.Fatalf("terminal status = %q, want %q", snapshot.Status, test.wantStatus)
+			}
+			if snapshot.LastError != test.wantError {
+				t.Fatalf("terminal last error = %q, want %q", snapshot.LastError, test.wantError)
+			}
+		})
+	}
+}
+
+func newTestOpenCodeV2SessionForRefresh(t *testing.T, statusCode int, statusBody string) *openCodeSession {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch r.URL.Path {
+		case "/api/session/ses_test/message":
+			_, _ = w.Write([]byte(`{"data":[],"cursor":{"next":null}}`))
+		case "/api/session/active":
+			w.WriteHeader(statusCode)
+			_, _ = w.Write([]byte(statusBody))
+		case "/api/session/ses_test/permission", "/api/session/ses_test/form":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return &openCodeSession{
+		apiV2:             true,
+		sessionID:         "ses_test",
+		baseURL:           server.URL,
+		http:              server.Client(),
+		notify:            func() {},
+		entryIndex:        make(map[string]int),
+		messageRole:       make(map[string]string),
+		partKind:          make(map[string]TranscriptKind),
+		partType:          make(map[string]string),
+		modelOptionsByKey: make(map[string]ModelOption),
+	}
+}
+
 func newTestOpenCodeSession(t *testing.T, messagesResponse string) *openCodeSession {
 	return newTestOpenCodeSessionWithStatus(t, messagesResponse, `{}`)
 }

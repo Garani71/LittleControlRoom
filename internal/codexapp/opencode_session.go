@@ -256,6 +256,7 @@ type openCodeV2EventPayload struct {
 	Content            json.RawMessage `json:"content"`
 	Metadata           json.RawMessage `json:"metadata"`
 	Error              json.RawMessage `json:"error"`
+	Reason             string          `json:"reason"`
 	Status             json.RawMessage `json:"status"`
 	Part               json.RawMessage `json:"part"`
 	Form               openCodeV2Form  `json:"form"`
@@ -1124,9 +1125,7 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 		return err
 	}
 	var statuses openCodeSessionStatusMap
-	if err := s.getJSON(ctx, "/session/status", &statuses); err != nil {
-		statuses = nil
-	}
+	statusAvailable := s.getJSON(ctx, "/session/status", &statuses) == nil
 	if err := s.refreshPendingRequests(ctx); err != nil {
 		s.appendSystemNotice("OpenCode pending requests could not be refreshed.")
 	}
@@ -1139,6 +1138,15 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 	latestError, replayedModel := s.rebuildTranscriptLocked(messages)
 	if replayedModel {
 		s.reconcilePendingModelFromReplayedMessagesLocked()
+	}
+	if !statusAvailable {
+		// A failed status probe is not evidence that a running turn has ended.
+		// Keep the last known busy state until an authoritative event or a
+		// successful status response confirms the transition.
+		s.reconcileBrowserInteractiveStateLocked()
+		s.mu.Unlock()
+		s.notify()
+		return nil
 	}
 	status := statuses[sessionID]
 	switch status.Type {
@@ -1154,6 +1162,7 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 			s.status = "OpenCode is working..."
 		}
 	default:
+		wasWorking := s.busy || s.activeTurnID != "" || strings.TrimSpace(s.status) == "OpenCode is working..."
 		s.clearBusyLocked()
 		s.setBrowserActivityIdleLocked()
 		if latestError != "" {
@@ -1163,6 +1172,10 @@ func (s *openCodeSession) refreshSessionState(parent context.Context, external b
 			s.status = latestError
 		} else {
 			s.lastError = ""
+			if !external && wasWorking {
+				s.status = "Turn completed"
+				s.lastSystemNotice = "Turn completed"
+			}
 		}
 		if external && latestError == "" {
 			s.status = "OpenCode session ready"
@@ -2240,10 +2253,14 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 				s.notify()
 			}
 		}
-	case "session.idle", "session.execution.completed", "session.execution.succeeded",
-		"session.execution.failed", "session.execution.interrupted":
+	case "session.idle", "session.execution.completed":
 		if payload.SessionID == "" || strings.TrimSpace(payload.SessionID) == s.sessionID {
 			_ = s.refreshSessionState(context.Background(), false)
+		}
+	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		if payload.SessionID == "" || strings.TrimSpace(payload.SessionID) == s.sessionID {
+			_ = s.refreshSessionState(context.Background(), false)
+			s.finishOpenCodeV2Execution(event.Type, payload)
 		}
 	case "form.created":
 		form := payload.Form
@@ -2263,6 +2280,76 @@ func (s *openCodeSession) handleOpenCodeV2Event(event openCodeEvent) {
 	case "session.message.updated", "message.updated":
 		_ = s.refreshSessionState(context.Background(), false)
 	}
+}
+
+func (s *openCodeSession) finishOpenCodeV2Execution(eventType string, payload openCodeV2EventPayload) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.touchLocked()
+	s.clearBusyLocked()
+	s.setBrowserActivityIdleLocked()
+	s.resolveBrowserHandoffLocked()
+	switch eventType {
+	case "session.execution.succeeded":
+		s.lastError = ""
+		s.status = "Turn completed"
+		s.lastSystemNotice = "Turn completed"
+	case "session.execution.failed":
+		message := openCodeV2ExecutionErrorMessage(payload.Error)
+		if message == "" {
+			message = "OpenCode execution failed"
+		} else {
+			message = "OpenCode execution failed: " + message
+		}
+		s.lastError = message
+		s.status = message
+		s.lastSystemNotice = message
+	case "session.execution.interrupted":
+		message := "OpenCode turn interrupted"
+		if reason := strings.TrimSpace(payload.Reason); reason != "" {
+			message += ": " + reason
+		}
+		s.lastError = ""
+		s.status = message
+		s.lastSystemNotice = message
+	}
+	s.reconcileBrowserInteractiveStateLocked()
+	s.mu.Unlock()
+	s.notify()
+}
+
+func openCodeV2ExecutionErrorMessage(raw json.RawMessage) string {
+	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
+		return ""
+	}
+	var message string
+	if json.Unmarshal(raw, &message) == nil {
+		return strings.TrimSpace(message)
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return findOpenCodeV2ErrorMessage(value)
+}
+
+func findOpenCodeV2ErrorMessage(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case map[string]any:
+		for _, key := range []string{"message", "error", "data", "cause"} {
+			if nested, ok := typed[key]; ok {
+				if message := findOpenCodeV2ErrorMessage(nested); message != "" {
+					return message
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (s *openCodeSession) applyOpenCodeV2ToolEvent(eventType string, payload openCodeV2EventPayload) {
